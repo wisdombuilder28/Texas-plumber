@@ -181,3 +181,27 @@
   chip.append(icon, label);
   document.body.appendChild(chip);
 })();
+
+/* AI assistant: loads the chat window (chat-widget.css + chat-widget.js) on the public pages once the page has finished
+   loading, so it never slows the first view down. It is never loaded on the admin pages.
+   Change ENABLE_CHAT to false to switch the assistant off on the whole site (nothing else needs to change). */
+(() => {
+  const ENABLE_CHAT = true;
+  if (!ENABLE_CHAT || location.pathname.startsWith("/admin")) return;
+
+  const load = () => {
+    if (document.querySelector("script[data-ndc]")) return;
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "/chat-widget.css";
+    document.head.appendChild(css);
+    const js = document.createElement("script");
+    js.src = "/chat-widget.js";
+    js.defer = true;
+    js.setAttribute("data-ndc", "");
+    document.body.appendChild(js);
+  };
+  const later = () => ("requestIdleCallback" in window ? requestIdleCallback(load, { timeout: 4000 }) : setTimeout(load, 1500));
+  if (document.readyState === "complete") later();
+  else window.addEventListener("load", later, { once: true });
+})();

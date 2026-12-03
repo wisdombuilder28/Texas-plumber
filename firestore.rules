@@ -146,6 +146,16 @@ service cloud.firestore {
       allow read, update, delete: if isAdmin();
     }
 
+    // Customer enquiries sent from the AI assistant's "Send my details" form (api/lead.js). CLOSED to every
+    // browser, the admin included: visitors can't write here directly, and the admin reads and updates enquiries
+    // only through api/enquiries.js (the server checks the admin's sign-in, then uses its own service account,
+    // which these rules don't apply to). These documents hold personal details, so never open this to the public.
+    // (The catch-all rule below would already refuse everything; this block just makes the intent explicit so it
+    // survives any future edit of that rule.)
+    match /enquiries/{enquiryId} {
+      allow read, write: if false;
+    }
+
     // Deny anything not explicitly allowed above.
     match /{document=**} {
       allow read, write: if false;

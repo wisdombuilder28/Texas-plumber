@@ -1,5 +1,5 @@
 /* N.D. Flow Plumbing Co. — service worker */
-const VERSION = "ndflow-v20";
+const VERSION = "ndflow-v21";
 const PRECACHE = `${VERSION}-precache`;
 const RUNTIME = `${VERSION}-runtime`;
 const OFFLINE_URL = "/offline.html";
@@ -11,6 +11,8 @@ const PRECACHE_URLS = [
   "/motion.js",
   "/script.js",
   "/nav.js",
+  "/chat-widget.js",
+  "/chat-widget.css",
   "/manifest.json",
   OFFLINE_URL,
   "/assets/logo-mark.png",

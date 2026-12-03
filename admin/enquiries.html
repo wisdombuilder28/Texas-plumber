@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Enquiries — N.D. Flow Admin</title>
+<meta name="robots" content="noindex, nofollow" />
+<meta name="theme-color" content="#0a0a0b" />
+<link rel="icon" href="/assets/logo-mark.png" type="image/png" />
+<link rel="manifest" href="/admin/admin.webmanifest" />
+<link rel="apple-touch-icon" href="/assets/admin-icon-180.png" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="ND Admin" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Inter:wght@400;500;600&display=swap" />
+<link rel="stylesheet" href="/admin/admin.css" />
+<link rel="stylesheet" href="/admin/dashboard.css" />
+<link rel="stylesheet" href="/admin/enquiries.css" />
+<script>try{var t=localStorage.getItem("nd-admin-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body class="admin-body dash enq">
+
+<div class="auth-loading"><span class="spinner"></span> Loading…</div>
+
+<div class="admin-shell">
+  <aside class="admin-sidebar" id="admin-sidebar">
+    <div class="admin-sidebar-brand">
+      <img src="/assets/logo-mark.png" alt="" />
+      <span>N.D. Flow<span class="dot">.</span><small>ADMIN</small></span>
+    </div>
+    <nav class="admin-nav">
+      <a href="/admin/dashboard.html" class="admin-nav-link"><i data-lucide="layout-dashboard" class="icon-sm"></i> Overview</a>
+      <a href="/admin/gallery.html" class="admin-nav-link"><i data-lucide="image" class="icon-sm"></i> Gallery</a>
+      <a href="/admin/videos.html" class="admin-nav-link"><i data-lucide="video" class="icon-sm"></i> Videos</a>
+      <a href="/admin/enquiries.html" class="admin-nav-link active" aria-current="page"><i data-lucide="inbox" class="icon-sm"></i> Enquiries</a>
+      <span class="admin-nav-link disabled"><i data-lucide="wrench" class="icon-sm"></i> Services <em>Soon</em></span>
+      <span class="admin-nav-link disabled"><i data-lucide="star" class="icon-sm"></i> Testimonials <em>Soon</em></span>
+      <span class="admin-nav-link disabled"><i data-lucide="newspaper" class="icon-sm"></i> Blog <em>Soon</em></span>
+    </nav>
+    <div class="admin-sidebar-footer">
+      <a href="/" class="admin-nav-link" target="_blank" rel="noopener"><i data-lucide="external-link" class="icon-sm"></i> View live site</a>
+    </div>
+  </aside>
+
+  <div class="admin-main">
+    <div class="dash-head">
+      <header class="admin-topbar">
+        <button id="sidebar-toggle" class="icon-btn" aria-label="Open menu"><i data-lucide="menu" class="icon"></i></button>
+        <a class="dash-brand" href="/admin/dashboard.html"><img src="/assets/logo-mark.png" alt="" /><span>N.D. Flow<b class="dot">.</b><small>Plumbing Co.</small></span></a>
+        <div class="admin-topbar-right">
+          <span id="admin-email" class="admin-user-email"></span>
+          <button id="theme-btn" class="icon-btn" aria-label="Switch light or dark theme"><i data-lucide="sun-moon" class="icon"></i></button>
+          <button id="logout-btn" class="icon-btn" aria-label="Log out"><i data-lucide="log-out" class="icon"></i></button>
+        </div>
+      </header>
+      <div class="dash-title">
+        <div>
+          <h1>Enquiries</h1>
+          <p>Customers who sent their details through the website.</p>
+        </div>
+        <div class="dash-meta">
+          <span class="live-pill" id="live-pill" data-state="loading"><i></i><b>Loading</b></span>
+          <button class="refresh" id="refresh-btn" type="button" aria-label="Refresh the list"><i data-lucide="refresh-cw" class="icon-sm"></i><span id="updated">Refresh</span></button>
+        </div>
+      </div>
+    </div>
+
+    <main class="admin-content dash-content">
+      <p id="enq-note" class="dash-note" role="status" hidden></p>
+
+      <section class="enq-stats" id="enq-stats" aria-label="Summary of the loaded enquiries"></section>
+
+      <section class="dcard enq-tools" aria-label="Search and filters">
+        <div class="enq-search">
+          <i data-lucide="search" class="icon-sm"></i>
+          <input id="enq-search" type="search" inputmode="search" autocomplete="off" placeholder="Search name, phone, area" aria-label="Search enquiries" maxlength="80" />
+        </div>
+        <div class="enq-chips" id="status-chips" role="group" aria-label="Filter by status"></div>
+        <div class="enq-filters">
+          <button type="button" class="enq-toggle" id="urgent-toggle" aria-pressed="false"><i data-lucide="siren" class="icon-sm"></i> Urgent only</button>
+          <label class="enq-select"><span class="visually-hidden">Filter by service</span>
+            <select id="service-filter" aria-label="Filter by service"><option value="all">All services</option></select>
+          </label>
+        </div>
+      </section>
+
+      <section class="enq-list" id="enq-list" aria-live="polite" aria-busy="true"><p class="empty">Loading…</p></section>
+
+      <div class="enq-more">
+        <p id="enq-count" class="enq-count"></p>
+        <button type="button" class="enq-btn" id="more-btn" hidden>Load older enquiries</button>
+      </div>
+    </main>
+  </div>
+</div>
+
+<nav class="bnav" aria-label="Admin" style="grid-template-columns:repeat(5,1fr)">
+  <a href="/admin/dashboard.html"><i data-lucide="layout-dashboard" class="icon"></i>Analytics</a>
+  <a href="/admin/gallery.html"><i data-lucide="image" class="icon"></i>Gallery</a>
+  <a href="/admin/videos.html"><i data-lucide="video" class="icon"></i>Videos</a>
+  <a href="/admin/enquiries.html" class="on" aria-current="page"><i data-lucide="inbox" class="icon"></i>Enquiries</a>
+  <a href="/" target="_blank" rel="noopener"><i data-lucide="globe" class="icon"></i>Live site</a>
+</nav>
+<div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+<script type="module">
+  import("/admin/js/enquiries-admin.js").catch((err) => {
+    console.error(err);
+    const box = document.querySelector(".auth-loading");
+    if (box) {
+      box.innerHTML = 'Could not start the enquiries page. <a href="/admin/enquiries.html" style="color:#fff;text-decoration:underline">Retry</a>';
+    }
+  });
+</script>
+<script src="/admin/js/admin-app.js" defer></script>
+</body>
+</html>

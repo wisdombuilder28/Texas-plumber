@@ -8,6 +8,15 @@
     },
     "api/engagement.js": {
       "maxDuration": 10
+    },
+    "api/chat.js": {
+      "maxDuration": 30
+    },
+    "api/lead.js": {
+      "maxDuration": 15
+    },
+    "api/enquiries.js": {
+      "maxDuration": 15
     }
   },
   "rewrites": [
