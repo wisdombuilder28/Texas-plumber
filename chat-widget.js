@@ -53,6 +53,7 @@
   const STORE_KEY = "ndflow-chat-v1"; // this tab only (sessionStorage); never leaves the browser
   const STORE_TTL_MS = 2 * 60 * 60 * 1000; // a saved chat is deleted this long after it was FIRST saved (new messages don't restart the clock)
   const SHORT_SCREEN_PX = 520; // below this (a phone with the keyboard open) the footer notes are hidden
+  const COMPACT_SCREEN_PX = 620; // below this a phone has no room for the page to show around the chat card: the card grows to fill what is visible
   const ACTIONS = ["call", "whatsapp", "lead_form"];
   const REMOVED_NOTE = "[contact details removed]";
 
@@ -120,7 +121,7 @@
   };
 
   const media = (query) => window.matchMedia(query).matches;
-  const isSheet = () => media("(max-width: 639.98px)"); // phones: the chat is a full-height sheet
+  const isSheet = () => media("(max-width: 639.98px)"); // phones: the chat is a floating card with the page dimmed behind it (it behaves like a dialog)
   const isTouch = () => media("(pointer: coarse)");
   const digitsOf = (value) => String(value || "").replace(/\D/g, "");
   const track = (name, params) => {
@@ -1245,6 +1246,7 @@
     ui.root.style.setProperty("--ndc-vh", height + "px");
     ui.root.style.setProperty("--ndc-top", top + "px");
     ui.root.classList.toggle("is-short", height < SHORT_SCREEN_PX);
+    ui.root.classList.toggle("is-compact", height < COMPACT_SCREEN_PX);
   }
 
   function open() {
