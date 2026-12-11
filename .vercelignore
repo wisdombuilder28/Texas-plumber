@@ -1,2 +1,23 @@
+# Files that are only for the people who build and look after the site.
+# None of them is needed by a visitor or by the server functions, and none of them should be downloadable from the live website.
+# (Everything the website and /api actually need is NOT listed here: pages, scripts, styles, images, videos, sw.js, manifest.json,
+#  package.json, vercel.json and the api/ folder.)
+
+# automated tests and their helpers
 tests
+
+# setup guides and notes
 AI_SETUP.md
+FIREBASE_SETUP.md
+VIDEO_SETUP.md
+VIDEO_ENGAGEMENT.md
+README-PWA.txt
+
+# review notes and drafts for the owner (not for the public)
+BUSINESS_CLAIMS_REVIEW.md
+PRIVACY_POLICY_DRAFT.md
+PRODUCTION_HARDENING_REPORT.md
+
+# Firebase security rules: they are published from the Firebase console, not from Vercel
+firestore.rules
+storage.rules

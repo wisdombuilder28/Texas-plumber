@@ -48,7 +48,7 @@ function createContext(deps = {}) {
     env: deps.env || process.env,
     fetch: deps.fetch || ((...args) => fetch(...args)),
     now: deps.now || (() => new Date()),
-    cache: { google: null, certs: null, certsUntil: 0 }, // kept between calls while the server instance stays warm
+    cache: { google: null, certs: null, certsUntil: 0, certsFetchedAt: 0 }, // kept between calls while the server instance stays warm
   };
 }
 
@@ -150,8 +150,8 @@ function certsUnavailable(message) {
   return error;
 }
 
-async function getSecureTokenCerts(ctx) {
-  if (ctx.cache.certs && ctx.now().getTime() < ctx.cache.certsUntil) return ctx.cache.certs;
+async function getSecureTokenCerts(ctx, force) {
+  if (!force && ctx.cache.certs && ctx.now().getTime() < ctx.cache.certsUntil) return ctx.cache.certs;
   let res;
   try {
     res = await ctx.fetch(SECURE_TOKEN_CERTS);
@@ -167,7 +167,13 @@ async function getSecureTokenCerts(ctx) {
   const cacheControl = (res.headers && res.headers.get && res.headers.get("cache-control")) || "";
   const maxAge = Number((/max-age=(\d+)/.exec(cacheControl) || [])[1] || 3600);
   ctx.cache.certsUntil = ctx.now().getTime() + maxAge * 1000;
+  ctx.cache.certsFetchedAt = ctx.now().getTime();
   return ctx.cache.certs;
+}
+
+// Own properties only: a token naming "__proto__" or "constructor" as its key must not find anything.
+function certFor(certs, kid) {
+  return typeof kid === "string" && certs && Object.prototype.hasOwnProperty.call(certs, kid) ? certs[kid] : null;
 }
 
 function decodeJwt(token) {
@@ -193,8 +199,12 @@ async function verifyFirebaseIdToken(ctx, token, projectId) {
   if (Number(payload.exp || 0) <= now) throw new Error("Token has expired");
   if (Number(payload.iat || 0) > now + 60) throw new Error("Token is not yet valid");
   if (payload.auth_time && Number(payload.auth_time) > now + 60) throw new Error("Token sign-in time is in the future");
-  const certs = await getSecureTokenCerts(ctx);
-  const cert = typeof header.kid === "string" && Object.prototype.hasOwnProperty.call(certs, header.kid) ? certs[header.kid] : null;
+  let cert = certFor(await getSecureTokenCerts(ctx), header.kid);
+  if (!cert && ctx.now().getTime() - (ctx.cache.certsFetchedAt || 0) > 60 * 1000) {
+    // Google rotates its signing keys. A login made with a brand-new key must not be refused until the saved copy runs
+    // out, so ask once more (at most once a minute, so a garbage token can't be used to make us fetch over and over).
+    cert = certFor(await getSecureTokenCerts(ctx, true), header.kid);
+  }
   if (!cert) throw new Error("Unknown token signing key");
   const verifier = crypto.createVerify("RSA-SHA256");
   verifier.update(decoded.data);

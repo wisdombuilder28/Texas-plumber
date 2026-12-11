@@ -251,8 +251,12 @@ function matches(item) {
   if (state.q) {
     const hay = [item.name, item.phone, item.email, item.location, item.serviceLabel, item.message, item.notes, STATUS_LABEL[item.status]].join(" ").toLowerCase();
     if (hay.includes(state.q)) return true;
+    // Phone numbers: ignore spaces and dashes, and also accept the way Nigerians write them. A number is stored with its
+    // country code (+234 803 456 7890) but is searched the way it is dialled or copied from a call log (0803 456 7890).
     const digits = state.q.replace(/\D/g, "");
-    return digits.length >= 3 && item.phone.replace(/\D/g, "").includes(digits);
+    if (digits.length < 3) return false;
+    const phone = item.phone.replace(/\D/g, "");
+    return phone.includes(digits) || (digits.startsWith("0") && phone.includes("234" + digits.slice(1)));
   }
   return true;
 }

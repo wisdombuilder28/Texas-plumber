@@ -3,11 +3,11 @@
   "private": true,
   "version": "1.0.2",
   "scripts": {
-    "test": "node --test tests/engagement.test.js",
+    "test": "node --test \"tests/*.test.js\"",
     "test:ai": "node --test tests/ai-safety.test.js tests/ai-endpoints.test.js tests/ai-static.test.js",
+    "test:api": "node --test tests/api-hardening.test.js",
     "test:browser": "node tests/e2e/run.js",
-    "bench:server": "node tests/bench/server-latency.js",
-    "bench:browser": "node tests/bench/browser-latency.js"
+    "test:all": "npm test && npm run test:browser"
   },
   "engines": {
     "node": "22.x"

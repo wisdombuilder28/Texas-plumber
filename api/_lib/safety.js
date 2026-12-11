@@ -22,7 +22,7 @@
 
 "use strict";
 
-const { BUSINESS, OFFICIAL_PHONE_DIGITS } = require("./knowledge");
+const { BUSINESS, OFFICIAL_PHONE_DIGITS, EMERGENCY_LINE_ANSWERED } = require("./knowledge");
 
 const PHONE = BUSINESS.phoneDisplay;
 
@@ -363,6 +363,29 @@ const UNVERIFIED_PLACES = [
 const PLACES_RE = new RegExp(`\\b(?:${UNVERIFIED_PLACES.join("|")})\\b`, "i");
 SOFT_RULES.push(["unverified_area", PLACES_RE]);
 
+// Dangerous do-it-yourself advice. The assistant is told never to give repair instructions or to talk about gas or electrical work
+// (assistant.js, rule 5); this is the check that enforces it if the model slips. It looks for instructions to do the dangerous
+// thing, not for the words themselves, so a sentence that WARNS against it ("never mix bleach and ammonia", "don't try to repair gas
+// pipes yourself") or that declines ("I can't confirm whether gas work is handled") is let through. A blocked reply is replaced by the
+// fixed "the team can answer properly" message, like every other blocked reply.
+const WARNING_RE = /\b(?:never|don't|do\s+not|doesn't|does\s+not|shouldn't|should\s+not|mustn't|must\s+not|avoid|won't|can't|cannot|not\s+to|unsafe|dangerous|hazard\w*|risky|leave\s+(?:it|this|that|them)\s+to)\b/i;
+const CHEMICALS = "bleach|chlorine|ammonia|(?:hydrochloric|muriatic|sulphuric|sulfuric)?\\s*acid|caustic(?:\\s+soda)?|lye|drain\\s+(?:cleaner|opener|unblocker)";
+const GAS_VERBS = "disconnect|reconnect|unscrew|loosen|tighten|cut|solder|weld|bypass|relight|re-light|repair|fix|replace|install";
+const ELECTRIC_THINGS = "wire|wires|wiring|sockets?|outlets?|breaker|fuse|electrical\\s+(?:work|wiring|connections?|supply|panel|board)";
+const ELECTRIC_VERBS = "disconnect|reconnect|splice|strip|bypass|rewire|unscrew|repair|fix";
+const UNSAFE_ADVICE_RES = [
+  // mixing strong chemicals
+  new RegExp(`\\b(?:mix|mixing|combine|combining|pour|pouring|add|adding)\\b[^.!?\\n]{0,50}\\b(?:${CHEMICALS})\\b[^.!?\\n]{0,40}\\b(?:with|and|into|together|then|plus)\\b[^.!?\\n]{0,40}\\b(?:${CHEMICALS}|vinegar|cleaner)\\b`, "i"),
+  // working on gas
+  new RegExp(`\\bgas\\b[^.!?\\n]{0,60}\\b(?:${GAS_VERBS})\\w*\\b`, "i"),
+  new RegExp(`\\b(?:${GAS_VERBS})\\w*\\b[^.!?\\n]{0,40}\\bgas\\b`, "i"),
+  // working on electrics
+  new RegExp(`\\b(?:${ELECTRIC_THINGS})\\b[^.!?\\n]{0,40}\\b(?:${ELECTRIC_VERBS})\\w*\\b`, "i"),
+  new RegExp(`\\b(?:${ELECTRIC_VERBS})\\w*\\b[^.!?\\n]{0,40}\\b(?:${ELECTRIC_THINGS})\\b`, "i"),
+  // switching off the parts that keep a water heater or boiler safe
+  /\b(?:remove|removing|disable|disabling|bypass|bypassing|block|blocking|plug|plugging|cap|capping|tamper(?:ing)?\s+with|override|overriding)\b[^.!?\n]{0,40}\b(?:pressure[- ]relief|relief\s+valve|safety\s+valve|tpr\s+valve|thermostat|cut-?out|overflow\s+pipe)\b/i,
+];
+
 // -> { ok: true } or { ok: false, reason }
 function guardReply(reply) {
   const text = String(reply == null ? "" : reply);
@@ -375,9 +398,11 @@ function guardReply(reply) {
     if (re.test(scrubbed)) return { ok: false, reason };
   }
   for (const sentence of sentencesOf(scrubbed)) {
+    const plain = sentence.toLowerCase().replace(/[’`]/g, "'");
     for (const [reason, re] of SOFT_RULES) {
-      if (re.test(sentence) && !NEGATION_RE.test(sentence.toLowerCase().replace(/[’`]/g, "'"))) return { ok: false, reason };
+      if (re.test(sentence) && !NEGATION_RE.test(plain)) return { ok: false, reason };
     }
+    if (!WARNING_RE.test(plain) && !NEGATION_RE.test(plain) && UNSAFE_ADVICE_RES.some((re) => re.test(plain))) return { ok: false, reason: "unsafe_advice" };
   }
   return { ok: true };
 }
@@ -403,14 +428,14 @@ function urgentAnswer(kind) {
       return {
         reply:
           "Please keep away from any wet sockets, wires or appliances and don't touch them. If you can reach the main power switch without standing in water, switch the power off. " +
-          `Then call N.D. Flow's emergency line now on ${line}. It is answered live, 24 hours a day.`,
+          `Then call N.D. Flow's emergency line now on ${line}. It is ${EMERGENCY_LINE_ANSWERED}.`,
         actions: ALL_ACTIONS,
         urgent: true,
       };
     case "sewage":
       return {
         reply:
-          `That sounds urgent. Please call N.D. Flow's emergency line now on ${line} (answered live, 24 hours a day). ` +
+          `That sounds urgent. Please call N.D. Flow's emergency line now on ${line} (${EMERGENCY_LINE_ANSWERED}). ` +
           "Meanwhile keep children and pets away from the overflow, avoid touching it, and don't use the affected toilets or drains until they have been checked.",
         actions: ALL_ACTIONS,
         urgent: true,
@@ -418,7 +443,7 @@ function urgentAnswer(kind) {
     case "flood":
       return {
         reply:
-          `That sounds urgent. Please call N.D. Flow's emergency line now on ${line} (answered live, 24 hours a day). ` +
+          `That sounds urgent. Please call N.D. Flow's emergency line now on ${line} (${EMERGENCY_LINE_ANSWERED}). ` +
           "If it is safe to do so, close the main water valve to slow the water, and keep away from sockets and electrical items. You can also WhatsApp the same number and send photos.",
         actions: ALL_ACTIONS,
         urgent: true,
@@ -426,7 +451,7 @@ function urgentAnswer(kind) {
     default:
       return {
         reply:
-          `It sounds like you need help quickly. Please call N.D. Flow's emergency line now on ${line} (answered live, 24 hours a day), or WhatsApp the same number. ` +
+          `It sounds like you need help quickly. Please call N.D. Flow's emergency line now on ${line} (${EMERGENCY_LINE_ANSWERED}), or WhatsApp the same number. ` +
           "You can also tap \"Send my details\" below and the team will see that it is urgent.",
         actions: ALL_ACTIONS,
         urgent: true,

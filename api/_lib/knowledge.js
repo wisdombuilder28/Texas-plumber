@@ -34,6 +34,12 @@ const BUSINESS = Object.freeze({
   whatsappUrl: "https://wa.me/2349016836967",
 });
 
+// How the emergency line's availability is worded wherever the assistant says it: the fixed emergency answers (safety.js), the
+// instructions given to the model (assistant.js) and the facts below. It comes from the website's Home and Contact pages and has NOT
+// been confirmed by the owner yet (BUSINESS_CLAIMS_REVIEW.md, item C1). If it is not accurate, correct it here, in this one place,
+// and every answer the assistant gives follows. (The website's own pages are edited separately.)
+const EMERGENCY_LINE_ANSWERED = "answered live, 24 hours a day";
+
 // Every way the official number can be written, as plain digits. The safety checks use this list to tell "the company's
 // number" (allowed in a reply) from any other number (never allowed: it would be invented).
 const OFFICIAL_PHONE_DIGITS = Object.freeze(["2349016836967", "09016836967", "9016836967"]);
@@ -117,14 +123,14 @@ function serviceLabel(id) {
 // What the assistant may state, in its own words and never stronger than written here.
 const FACTS = Object.freeze([
   { source: "Home, About", text: "Residential, commercial and construction plumbing: installation, maintenance, repair and water-system work." },
-  { source: "Home, Contact", text: "The emergency line is answered live, 24 hours a day, 7 days a week." },
+  { source: "Home, Contact", text: `The emergency line is ${EMERGENCY_LINE_ANSWERED}, 7 days a week.` },
   { source: "Home, footer", text: "The company describes itself as a licensed and insured plumbing contractor. No licence numbers or insurer names are published." },
   { source: "Home, Why Us, About", text: "Upfront pricing: clear quotes are agreed before work starts, with no surprise or inflated invoices. No price list is published." },
   { source: "About, Home, Contact", text: "Works across Lagos, Port Harcourt, Enugu, Imo, Anambra and beyond; projects currently span Nigeria; remote project management is available for clients anywhere in the world." },
   { source: "About, Home", text: "Diaspora and global clients can instruct the company remotely and get clear quotes, WhatsApp updates and photos at each stage." },
   { source: "Why Us, About", text: "Trained technicians with proper tools; every job is tested and finished to a high standard; the company says it stands behind its work. No formal guarantee or warranty terms are published." },
   { source: "Who We Serve", text: "Serves homes, apartments, offices, shops, estates and gated communities, new developments, hotels and shortlets, schools, places of worship and diaspora-owned property." },
-  { source: "Contact, Home", text: "To request service: call, WhatsApp (the website says it is the fastest) or use the form on the Contact page. The Recent Work pages show project photos and videos; reviews are on the home page." },
+  { source: "Contact, Home", text: "To request service: call, WhatsApp (the website says it is the fastest) or use the form on the Contact page. The Recent Work pages show project photos and videos." },
   { source: "About", text: "No street address or walk-in office is published, and the website says the company will not claim offices it does not have." },
 ]);
 
@@ -167,6 +173,7 @@ module.exports = {
   KNOWLEDGE_VERSION,
   BUSINESS,
   OFFICIAL_PHONE_DIGITS,
+  EMERGENCY_LINE_ANSWERED,
   VERIFIED_AREAS,
   SERVICES,
   SERVICE_IDS,

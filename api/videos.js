@@ -33,6 +33,8 @@
 "use strict";
 
 const crypto = require("crypto");
+const { createLimiter } = require("./_lib/ratelimit");
+const { clientIp } = require("./_lib/http");
 
 // ---------------------------------------------------------------------------
 // Limits. The admin page reads these from ?action=status, so this is the one place to change them.
@@ -81,11 +83,11 @@ class ApiError extends Error {
   }
 }
 
-function jsonResponse(status, body) {
+function jsonResponse(status, body, extraHeaders) {
   return {
     status,
     body,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...(extraHeaders || {}) },
   };
 }
 
@@ -591,15 +593,22 @@ async function getGoogleAccessToken(ctx, serviceAccount) {
   return cachedGoogleToken.token;
 }
 
-async function getSecureTokenCerts(ctx) {
-  if (cachedCerts && ctx.now().getTime() < cachedCertsUntil) return cachedCerts;
+let certsFetchedAt = 0;
+async function getSecureTokenCerts(ctx, force) {
+  if (!force && cachedCerts && ctx.now().getTime() < cachedCertsUntil) return cachedCerts;
   const res = await ctx.fetch(SECURE_TOKEN_CERTS);
   if (!res.ok) throw new Error(`Could not fetch Firebase signing certs (HTTP ${res.status})`);
   cachedCerts = await res.json();
   const cacheControl = res.headers.get("cache-control") || "";
   const maxAge = Number((/max-age=(\d+)/.exec(cacheControl) || [])[1] || 3600);
   cachedCertsUntil = ctx.now().getTime() + maxAge * 1000;
+  certsFetchedAt = ctx.now().getTime();
   return cachedCerts;
+}
+
+// Own properties only: a token naming "__proto__" or "constructor" as its key must not find anything.
+function certFor(certs, kid) {
+  return typeof kid === "string" && certs && Object.prototype.hasOwnProperty.call(certs, kid) ? certs[kid] : null;
 }
 
 function decodeJwt(token) {
@@ -624,8 +633,12 @@ async function verifyFirebaseIdToken(ctx, token, projectId) {
   if (!payload.sub) throw new Error("Token is missing a user id");
   if (Number(payload.exp || 0) <= now) throw new Error("Token has expired");
   if (Number(payload.iat || 0) > now + 60) throw new Error("Token is not yet valid");
-  const certs = await getSecureTokenCerts(ctx);
-  const cert = certs[header.kid];
+  let cert = certFor(await getSecureTokenCerts(ctx), header.kid);
+  if (!cert && ctx.now().getTime() - certsFetchedAt > 60 * 1000) {
+    // Google rotates its signing keys. A login made with a brand-new key must not be refused until the saved copy runs
+    // out, so ask once more (at most once a minute, so a garbage token can't be used to make us fetch over and over).
+    cert = certFor(await getSecureTokenCerts(ctx, true), header.kid);
+  }
   if (!cert) throw new Error("Unknown token signing key");
   const verifier = crypto.createVerify("RSA-SHA256");
   verifier.update(decoded.data);
@@ -652,7 +665,15 @@ async function verifyAdmin(ctx, req) {
     return { ok: false, status: 401, error: "Your session expired. Refresh the page and sign in again." };
   }
 
-  const uid = payload.user_id || payload.sub;
+  // Every visitor to the public site silently holds a valid anonymous login for this project. That is never an admin, so it
+  // is turned away here, before the server makes any Google call on its behalf.
+  if (payload.firebase && payload.firebase.sign_in_provider === "anonymous") {
+    return { ok: false, status: 403, error: "This account isn't an admin." };
+  }
+  const uid = String(payload.user_id || payload.sub || "");
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(uid) || uid === "." || uid === ".." || /^__.*__$/.test(uid)) {
+    return { ok: false, status: 401, error: "Please sign in again." };
+  }
   let accessToken;
   try {
     accessToken = await getGoogleAccessToken(ctx, serviceAccount);
@@ -661,7 +682,13 @@ async function verifyAdmin(ctx, req) {
     return { ok: false, status: 500, error: "Could not check admin access (Google sign-in for the server failed)." };
   }
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(serviceAccount.project_id)}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`;
-  const res = await ctx.fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  let res;
+  try {
+    res = await ctx.fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  } catch (error) {
+    console.error("Admin lookup could not be completed:", error && error.message);
+    return { ok: false, status: 503, error: "Could not check admin access right now. Try again in a moment." };
+  }
   if (res.status === 404) return { ok: false, status: 403, error: "This account isn't an admin." };
   if (!res.ok) {
     console.error("Admin lookup failed:", res.status);
@@ -1069,7 +1096,8 @@ async function actionInit(ctx, cfg, body) {
     key = `test/${id}.bin`;
     contentType = "application/octet-stream";
   } else {
-    const ext = MIME_EXT[body.mime];
+    // Own entries only: a type named "constructor" or "toString" must not find anything on the object's prototype.
+    const ext = typeof body.mime === "string" && Object.prototype.hasOwnProperty.call(MIME_EXT, body.mime) ? MIME_EXT[body.mime] : undefined;
     if (!ext) throw new ApiError(400, "bad_type", "Only MP4 or WebM videos can be uploaded.");
     if (size > LIMITS.maxUploadBytes) {
       throw new ApiError(413, "too_big", `This video is ${Math.round(size / MB)} MB after shrinking. The limit is ${Math.round(LIMITS.maxUploadBytes / MB)} MB.`);
@@ -1207,6 +1235,15 @@ async function handle(ctx, req) {
   const isPost = method === "POST";
   if (method !== "GET" && !isPost) throw new ApiError(405, "method", "Method not allowed.");
 
+  // The public "play" link needs no sign-in and makes no outside calls, so it is left alone. Everything else is for admins and
+  // does make Google and storage calls, so one address can only ask so often (an admin uses a few a minute).
+  if (isPost || url.searchParams.get("action") !== "play") {
+    const limited = ctx.adminLimit.hit(clientIp(req), ctx.now().getTime());
+    if (!limited.ok) {
+      throw new ApiError(429, "rate_limited", "Too many requests. Please wait a moment and try again.", { retryAfterSec: limited.retryAfterSec });
+    }
+  }
+
   const body = isPost ? await readJsonBody(req) : {};
   // Nothing here ever needs a password or key in a request, so one is refused before anything else is read.
   if (findSecretLikeField(body) || findSecretLikeField(Object.fromEntries(url.searchParams))) {
@@ -1267,6 +1304,7 @@ function makeHandler(deps = {}) {
     now: deps.now || (() => new Date()),
   };
   ctx.verifyAdmin = deps.verifyAdmin || ((req) => verifyAdmin(ctx, req));
+  ctx.adminLimit = createLimiter({ windowMs: 60 * 1000, max: 60 }); // per-instance memory: see api/_lib/ratelimit.js
 
   return async function handler(req, res) {
     let result;
@@ -1274,7 +1312,11 @@ function makeHandler(deps = {}) {
       result = await handle(ctx, req);
     } catch (error) {
       if (error instanceof ApiError) {
-        result = jsonResponse(error.status, { error: error.message, code: error.code, ...error.extra });
+        result = jsonResponse(
+          error.status,
+          { error: error.message, code: error.code, ...error.extra },
+          error.status === 429 && error.extra.retryAfterSec ? { "Retry-After": String(error.extra.retryAfterSec) } : undefined
+        );
       } else if (error instanceof StorageError) {
         console.error("Storage error:", error.status, error.code);
         result = jsonResponse(error.network ? 502 : error.status === 404 ? 404 : error.status >= 500 ? 502 : 400, {

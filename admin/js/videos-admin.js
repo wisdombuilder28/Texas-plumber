@@ -603,6 +603,7 @@ async function startJob(file) {
   if (j.asIsOk && (j.asIsForced || !j.plan.smaller)) {
     j.opts.asIs = true; // already small (or this browser can't make a smaller one): upload it as it is
     j.autoAsIs = true;
+    recomputePlan(true); // so the free-space check uses this file's own size, not the estimate for a smaller copy that won't be made
   }
   j.stage = "ready";
   renderJob();

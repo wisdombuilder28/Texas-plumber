@@ -11,6 +11,13 @@
 "use strict";
 
 const crypto = require("crypto");
+const { createLimiter } = require("./_lib/ratelimit");
+const { clientIp } = require("./_lib/http");
+
+// One admin looking at a dashboard needs a handful of requests a minute. Each request makes Google calls on our behalf,
+// so a script hammering this address is stopped here, before any of that happens. Kept in this server instance's memory
+// (see api/_lib/ratelimit.js for what that does and doesn't promise).
+const perIp = createLimiter({ windowMs: 60 * 1000, max: 30 });
 
 const ANALYTICS_READONLY = "https://www.googleapis.com/auth/analytics.readonly";
 const DATASTORE = "https://www.googleapis.com/auth/datastore";
@@ -21,14 +28,16 @@ const SECURE_TOKEN_CERTS =
 let cachedGoogleToken = null;
 let cachedCerts = null;
 let cachedCertsUntil = 0;
+let certsFetchedAt = 0;
 
-function jsonResponse(status, body) {
+function jsonResponse(status, body, extraHeaders) {
   return {
     status,
     body,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...(extraHeaders || {}),
     },
   };
 }
@@ -202,8 +211,8 @@ async function getGoogleAccessToken(serviceAccount, scopes) {
   return cachedGoogleToken.token;
 }
 
-async function getSecureTokenCerts() {
-  if (cachedCerts && Date.now() < cachedCertsUntil) return cachedCerts;
+async function getSecureTokenCerts(force) {
+  if (!force && cachedCerts && Date.now() < cachedCertsUntil) return cachedCerts;
 
   const res = await fetch(SECURE_TOKEN_CERTS);
   if (!res.ok) {
@@ -214,7 +223,13 @@ async function getSecureTokenCerts() {
   const cacheControl = res.headers.get("cache-control") || "";
   const maxAge = Number((/max-age=(\d+)/.exec(cacheControl) || [])[1] || 3600);
   cachedCertsUntil = Date.now() + maxAge * 1000;
+  certsFetchedAt = Date.now();
   return cachedCerts;
+}
+
+// Own properties only: a token naming "__proto__" or "constructor" as its key must not find anything.
+function certFor(certs, kid) {
+  return typeof kid === "string" && certs && Object.prototype.hasOwnProperty.call(certs, kid) ? certs[kid] : null;
 }
 
 function decodeJwt(token) {
@@ -261,8 +276,12 @@ async function verifyFirebaseIdToken(token, projectId) {
     throw new Error("Token is not yet valid");
   }
 
-  const certs = await getSecureTokenCerts();
-  const cert = certs[header.kid];
+  let cert = certFor(await getSecureTokenCerts(), header.kid);
+  if (!cert && Date.now() - certsFetchedAt > 60 * 1000) {
+    // Google rotates its signing keys. A login made with a brand-new key must not be refused until the saved copy runs
+    // out, so ask once more (at most once a minute, so a garbage token can't be used to make us fetch over and over).
+    cert = certFor(await getSecureTokenCerts(true), header.kid);
+  }
   if (!cert) {
     throw new Error("Unknown token signing key");
   }
@@ -297,20 +316,39 @@ async function verifyAdmin(req, serviceAccount) {
     return { ok: false, status: 401, error: "Invalid or expired session" };
   }
 
-  const uid = payload.user_id || payload.sub;
-  const accessToken = await getGoogleAccessToken(serviceAccount, [
-    ANALYTICS_READONLY,
-    DATASTORE,
-  ]);
+  // Every visitor to the public site silently holds a valid anonymous login for this project. That is never an admin, so it
+  // is turned away here, before the server makes any Google call on its behalf.
+  if (payload.firebase && payload.firebase.sign_in_provider === "anonymous") {
+    return { ok: false, status: 403, error: "Admin access required" };
+  }
 
-  const url =
-    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      serviceAccount.project_id
-    )}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`;
+  const uid = String(payload.user_id || payload.sub || "");
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(uid) || uid === "." || uid === ".." || /^__.*__$/.test(uid)) {
+    return { ok: false, status: 401, error: "Invalid or expired session" };
+  }
 
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  let res;
+  try {
+    const accessToken = await getGoogleAccessToken(serviceAccount, [
+      ANALYTICS_READONLY,
+      DATASTORE,
+    ]);
+    const url =
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        serviceAccount.project_id
+      )}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`;
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  } catch (error) {
+    // Details go to the server log only. The browser just hears that the check couldn't be completed.
+    console.error("Admin lookup could not be completed:", error && error.message);
+    return {
+      ok: false,
+      status: 503,
+      error: "Could not check admin access right now. Try again in a moment.",
+    };
+  }
 
   if (res.status === 404) {
     return { ok: false, status: 403, error: "Admin access required" };
@@ -448,7 +486,20 @@ async function fetchGa4Summary(propertyId, serviceAccount) {
 async function handle(req) {
   const method = req.method || "GET";
   if (method !== "GET") {
-    return jsonResponse(405, { error: "Method not allowed" });
+    return jsonResponse(405, { error: "Method not allowed" }, { Allow: "GET" });
+  }
+
+  const limited = perIp.hit(clientIp(req));
+  if (!limited.ok) {
+    return jsonResponse(
+      429,
+      {
+        error: "Too many requests. Wait a moment and try again.",
+        code: "rate_limited",
+        retryAfterSec: limited.retryAfterSec,
+      },
+      { "Retry-After": String(limited.retryAfterSec) }
+    );
   }
 
   const serviceAccount = parseServiceAccount(
@@ -526,9 +577,9 @@ async function handle(req) {
       });
     }
 
+    // Google's own wording stays in the server log; the browser only hears that it failed.
     return jsonResponse(500, {
       error: "GA4 request failed.",
-      message: error.message || undefined,
     });
   }
 }
@@ -545,7 +596,6 @@ async function handler(req, res) {
     console.error("Unexpected analytics endpoint error:", error);
     const result = jsonResponse(500, {
       error: "Internal analytics server error.",
-      message: String(error && error.message ? error.message : error),
     });
     if (res && typeof res.setHeader === "function") {
       sendNode(res, result);

@@ -17,7 +17,7 @@
 
 const { ApiError } = require("./http");
 const { ProviderError } = require("./ai/errors");
-const { BUSINESS, SERVICES, SERVICE_IDS, renderKnowledge } = require("./knowledge");
+const { BUSINESS, SERVICES, SERVICE_IDS, EMERGENCY_LINE_ANSWERED, renderKnowledge } = require("./knowledge");
 const safety = require("./safety");
 
 const LIMITS = Object.freeze({
@@ -172,7 +172,7 @@ function buildSystemPrompt(flags, known) {
     flagLines.push("- The visitor is asking about money. You have NO prices or fees. Say so, say the company agrees a clear price before work starts, and offer the team (handoff true).");
   }
   if (flags && flags.emergencyInfo) {
-    flagLines.push("- The visitor is asking about emergency service. The emergency line is answered live, 24 hours a day. Never promise an arrival time. Give the company number.");
+    flagLines.push(`- The visitor is asking about emergency service. The emergency line is ${EMERGENCY_LINE_ANSWERED}. Never promise an arrival time. Give the company number.`);
   }
   if (flags && flags.urgentEarlier) {
     flagLines.push("- The visitor reported an urgent problem earlier. Keep answers very short and keep telling them to call the company number now (urgent true).");

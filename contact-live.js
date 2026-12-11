@@ -27,6 +27,9 @@
 
   const statusEl = document.getElementById("form-status");
   const submitBtn = document.getElementById("cf-submit");
+  const consentBox = document.getElementById("cf-consent");
+  const consentRow = document.getElementById("cf-consent-row");
+  const CONSENT_ERROR = "Please tick the box to agree before sending.";
   let lastSubmitAt = 0;
   let sending = false;
 
@@ -86,14 +89,18 @@
       message: cleanMultiline(data.get("message"), LIMITS.message),
       method: String(data.get("method") || "whatsapp"),
       company: clean(data.get("company"), 80),
+      // a ticked box is the only "yes": a missing or unticked box is a "no"
+      consent: Boolean(consentBox && consentBox.checked),
     };
   };
 
+  // The email address is only asked for when the visitor chose to be answered by email. Someone who picks WhatsApp
+  // is never made to hand over an email address they do not need to give.
   const validate = (fields) => {
     if (fields.company) return "Please try again.";
     if (!fields.name) return "Please enter your name.";
     if (digits(fields.phone).length < 7) return "Please enter a valid phone number.";
-    if (!fields.email || !EMAIL_RE.test(fields.email)) return "Please enter a valid email address.";
+    if (fields.email && !EMAIL_RE.test(fields.email)) return "That email address doesn't look right.";
     if (!fields.location) return "Please enter your location.";
     if (!fields.service) return "Please choose a service.";
     if (!fields.message) return "Please describe how we can help.";
@@ -101,6 +108,8 @@
     if (fields.method !== "whatsapp" && fields.method !== "email") {
       return "Please choose WhatsApp or Email.";
     }
+    if (fields.method === "email" && !fields.email) return "Please enter your email address so we can reply by email.";
+    if (!fields.consent) return CONSENT_ERROR;
     return "";
   };
 
@@ -118,22 +127,24 @@
     submitBtn.textContent = busy ? "Sending…" : "Send request";
   };
 
-  const enquiryLines = (fields) => [
-    "Hello N.D. Flow Plumbing,",
-    "",
-    "I would like to make an enquiry.",
-    "",
-    "Name: " + fields.name,
-    "Location: " + fields.location,
-    "Phone: " + fields.phone,
-    "Email: " + fields.email,
-    "Service: " + fields.service,
-    "",
-    "Message:",
-    fields.message,
-    "",
-    "Thank you.",
-  ];
+  // Only what the visitor actually gave: an email line is left out when they did not give one.
+  const enquiryLines = (fields) =>
+    [
+      "Hello N.D. Flow Plumbing,",
+      "",
+      "I would like to make an enquiry.",
+      "",
+      "Name: " + fields.name,
+      "Location: " + fields.location,
+      "Phone: " + fields.phone,
+      fields.email ? "Email: " + fields.email : null,
+      "Service: " + fields.service,
+      "",
+      "Message:",
+      fields.message,
+      "",
+      "Thank you.",
+    ].filter((line) => line !== null);
 
   const openWhatsApp = (fields) => {
     const url =
@@ -229,6 +240,8 @@
     openMailApp(fields);
   };
 
+  if (consentBox && consentRow) consentBox.addEventListener("change", () => consentRow.classList.remove("has-error"));
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (sending) return;
@@ -241,8 +254,10 @@
 
     const fields = readFields();
     const error = validate(fields);
+    if (consentRow) consentRow.classList.toggle("has-error", error === CONSENT_ERROR);
     if (error) {
       setStatus("error", error);
+      if (error === CONSENT_ERROR && consentBox) consentBox.focus();
       return;
     }
 

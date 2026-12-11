@@ -7,6 +7,10 @@
      POST /api/lead   the "Send my details" form. Contact details only ever travel here, never through the chat.
    There are no keys, no secrets and no third-party requests in this file. Nothing here can talk to the database.
 
+   What is kept in the browser, and when (see "this-tab memory" below): the conversation lives in this tab's sessionStorage for
+   at most 2 hours, a visitor's message is written there only AFTER the server has answered it, and never as typed if it holds a
+   phone number, email address, link, street address or name. A request that fails leaves nothing of that message in storage.
+
    const/let only. No innerHTML: the visitor's text, the assistant's text and messages from the server all go onto the page
    as plain text (textContent / text nodes), so nothing a visitor or the AI writes can ever become markup. */
 (() => {
@@ -47,7 +51,7 @@
   const LEAD_TIMEOUT_MS = 20000;
   const SETTINGS_TIMEOUT_MS = 10000;
   const STORE_KEY = "ndflow-chat-v1"; // this tab only (sessionStorage); never leaves the browser
-  const STORE_TTL_MS = 2 * 60 * 60 * 1000;
+  const STORE_TTL_MS = 2 * 60 * 60 * 1000; // a saved chat is deleted this long after it was FIRST saved (new messages don't restart the clock)
   const SHORT_SCREEN_PX = 520; // below this (a phone with the keyboard open) the footer notes are hidden
   const ACTIONS = ["call", "whatsapp", "lead_form"];
   const REMOVED_NOTE = "[contact details removed]";
@@ -139,8 +143,9 @@
     aiReady: true, // assumed until the server says otherwise
     maxChars: MAX_MESSAGE_CHARS,
     online: navigator.onLine !== false,
-    log: [], // what is on screen: { who, text, urgent, persist, transient, greeting }
-    history: [], // what the assistant has been told: { role, content, persist }
+    log: [], // what is on screen: { who, text, urgent, persist, confirmed, transient, greeting }
+    history: [], // what the assistant has been told: { role, content, persist, confirmed }
+    storedAt: 0, // when this chat was first written to this tab's storage (0 = nothing is saved)
     known: { service: null, issue: null, city: null },
     ready: false,
     urgent: false,
@@ -212,53 +217,176 @@
     if (last < text.length) node.append(text.slice(last));
   }
 
+  // ------------------------------------------------------------------ contact details never go into storage
+  // The same kinds of pattern the server uses before the AI provider sees a message (api/_lib/safety.js, scrubPII). They are
+  // best-effort: a name typed without a lead-in, or digits written in an unusual way, can slip through. That is why storage has
+  // a second rule on top of this one: a visitor's message is not written to storage at all until the server has answered it.
+  // No look-behind patterns on purpose: older iPhones refuse to run a whole script that contains one.
+  const RE_EMAIL = /[a-z0-9._%+\-]+@[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.[a-z]{2,}/i;
+  const RE_EMAIL_SPELLED =
+    /\b[\w.+\-]{2,}\s*(?:\(at\)|\[at\]|\{at\}|\bat\b)\s*[\w\-]{2,}\s*(?:\(dot\)|\[dot\]|\{dot\}|\bdot\b|\.)\s*(?:com|net|org|ng|co|io|info|biz|edu|gov)\b/i;
+  const RE_LINK = /\b(?:https?:\/\/|www\.)[^\s<>"']+/i;
+  const RE_DIGITS = /\d(?:[\s().\-]{0,2}\d){6,}/; // 7 or more digits however they are spaced: phone, account, BVN, card
+  const RE_DIGIT_WORDS = /\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)[\s,.\-]+){6,}(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/i;
+  const RE_ADDRESS =
+    /\b(?:no\.?|number|plot|block|flat|house)\s*\d+[a-z]?\b[^.\n]{0,40}\b(?:street|st\.?|road|rd\.?|avenue|ave\.?|close|crescent|drive|estate|lane|way|layout|junction|bus\s?stop)\b/i;
+  const RE_HONORIFIC = /\b(?:Mr|Mrs|Miss|Ms|Dr|Chief|Engr|Barr|Pastor|Alhaji|Alhaja|Hajia|Prof|Mallam|Evang|Deacon|Elder|Hon)\.?\s+[A-Z][a-z'’\-]{1,24}\b/;
+  const RE_NAME_LEADIN = /\b(?:my\s+name\s+is|my\s+name'?s|name\s+is|name\s*:|call\s+me|i\s+am\s+called|i'?m\s+called)\s+([^\n.,;!?()]{1,60})/gi;
+  const RE_SELF_INTRO = /\b(?:I am|I'm|Im)\s+([A-Z][a-z'’\-]{1,24})(?:\s+([A-Z][a-z'’\-]{1,24}))?/g;
+  const NAME_STOP = new Set(
+    (
+      "and i im i'm from at in on my the a an is we live living need have am who with calling here for so but because " +
+      "back now later tomorrow today tonight asap please soon when if anytime immediately urgently again first after before " +
+      "whenever quickly then to of it its it's that this there"
+    ).split(" ")
+  );
+  const SELF_INTRO_STOP = new Set(
+    (
+      "having looking trying calling writing searching currently in at on from here there not so very just still also now sorry " +
+      "afraid worried scared stuck desperate interested new a an the with living based located planning thinking wondering asking " +
+      "getting seeing experiencing facing dealing needing wanting hoping going coming moving renting building renovating owner " +
+      "tenant landlord homeowner customer client plumber manager agent sure ok okay fine good well happy glad available free busy " +
+      "confused lost unsure urgent sorry"
+    ).split(" ")
+  );
+
+  // true when the text looks like it holds a phone number, email address, link, street address or a name
+  function hasContactDetails(input) {
+    let s = String(input || "");
+    try {
+      s = s.normalize("NFKC"); // full-width digits become plain digits, as on the server
+    } catch (_) {
+      /* keep as is */
+    }
+    s = s
+      .replace(/[\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\uFEFF]/g, "") // invisible characters can't be used to hide a number
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, " ")
+      .replace(/[‘’ʼ`]/g, "'"); // "I’m Chidi" with a curly apostrophe is still a name
+    if (RE_EMAIL.test(s) || RE_EMAIL_SPELLED.test(s) || RE_LINK.test(s) || RE_DIGITS.test(s) || RE_DIGIT_WORDS.test(s) || RE_ADDRESS.test(s) || RE_HONORIFIC.test(s)) return true;
+    for (const m of s.matchAll(RE_NAME_LEADIN)) {
+      const first = (m[1].trim().split(/\s+/)[0] || "").toLowerCase().replace(/[^a-z'’\-]/g, "");
+      if (first && !NAME_STOP.has(first)) return true;
+    }
+    for (const m of s.matchAll(RE_SELF_INTRO)) {
+      if (!SELF_INTRO_STOP.has(m[1].toLowerCase())) return true;
+    }
+    return false;
+  }
+  // What may be written to storage for a visitor's message: the text itself only if it holds no contact details.
+  const storable = (text) => (hasContactDetails(text) ? REMOVED_NOTE : text);
+
   // ------------------------------------------------------------------ this-tab memory (so a page change doesn't wipe the chat)
-  const store = {
-    read() {
+  // What is kept, where, and for how long:
+  //   - In this tab's sessionStorage only: it is deleted when the tab is closed and is never sent anywhere.
+  //   - For at most STORE_TTL_MS (2 hours) from the first time the chat was saved. New messages do not restart that clock. A chat
+  //     that is too old is DELETED (not just ignored) the next time any page loads, and by a timer if the tab is left open.
+  //   - A visitor's message is written only after the server has answered it successfully. While it is on its way, or if the
+  //     request fails, times out or is refused, it exists on screen and in memory only (so "Try again" works), never in storage.
+  //   - Even then it is written as typed only if it holds no contact details (hasContactDetails); otherwise as a short note.
+  let expiryTimer = null;
+  function scheduleExpiry() {
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+    if (!state.storedAt) return;
+    const wait = Math.max(1000, state.storedAt + STORE_TTL_MS - Date.now() + 1000);
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
       try {
-        const raw = sessionStorage.getItem(STORE_KEY);
-        if (!raw) return null;
+        sessionStorage.removeItem(STORE_KEY);
+      } catch (_) {
+        /* nothing to do */
+      }
+    }, wait);
+  }
+
+  const store = {
+    // -> the saved chat, or null when there is none, it is too old, or it can't be used. A chat that is too old or unusable is
+    //    deleted here. Anything an older version of this file saved with contact details in it is cleaned and marked for rewriting.
+    read() {
+      let raw = null;
+      try {
+        raw = sessionStorage.getItem(STORE_KEY);
+      } catch (_) {
+        return null;
+      }
+      if (!raw) return null;
+      try {
         const data = JSON.parse(raw);
-        if (!data || data.v !== 1 || typeof data.t !== "number" || Date.now() - data.t > STORE_TTL_MS) return null;
+        const now = Date.now();
+        // v2 records when the chat was first saved (c). v1 (older versions of this file) only recorded the last save (t).
+        const first = data && (data.v === 2 ? data.c : data.v === 1 ? data.t : null);
+        if (typeof first !== "number" || now - first > STORE_TTL_MS || first > now + 60 * 1000) {
+          store.clear();
+          return null;
+        }
+        let rewrite = data.v !== 2;
+        const text = (who, value) => {
+          const clipped = cleanText(value, 1500);
+          if (who === "user" && hasContactDetails(clipped)) {
+            rewrite = true;
+            return REMOVED_NOTE;
+          }
+          return clipped;
+        };
         const log = (Array.isArray(data.log) ? data.log : [])
           .slice(-60)
-          .map((i) => (i && ["user", "bot", "notice", "ok"].includes(i.who) && typeof i.text === "string" ? { who: i.who, text: cleanText(i.text, 1500), urgent: i.urgent === true } : null))
+          .map((i) => (i && ["user", "bot", "notice", "ok"].includes(i.who) && typeof i.text === "string" ? { who: i.who, text: text(i.who, i.text), urgent: i.urgent === true, confirmed: true } : null))
           .filter(Boolean);
         const history = (Array.isArray(data.history) ? data.history : [])
           .slice(-HISTORY_KEPT)
-          .map((m) => (m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" ? { role: m.role, content: cleanText(m.content, 1500) } : null))
+          .map((m) => (m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" ? { role: m.role, content: text(m.role, m.content), confirmed: true } : null))
           .filter(Boolean);
-        if (!log.some((i) => i.who === "user")) return null;
-        return { log, history, known: cleanKnown(data.known), ready: data.ready === true, urgent: data.urgent === true, leadSent: data.leadSent === true };
+        if (!log.some((i) => i.who === "user")) {
+          store.clear();
+          return null;
+        }
+        return { log, history, known: cleanKnown(data.known), ready: data.ready === true, urgent: data.urgent === true, leadSent: data.leadSent === true, storedAt: first, rewrite };
       } catch (_) {
+        store.clear(); // unreadable: remove it rather than leave it behind
         return null;
       }
     },
     write() {
       try {
-        if (!state.log.some((i) => i.who === "user")) {
+        // Only visitor messages the server has answered are kept (confirmed). Notices about errors and the greeting never are.
+        const kept = state.log.filter((i) => !i.transient && !i.greeting && (i.who !== "user" || i.confirmed === true));
+        if (!kept.some((i) => i.who === "user")) {
           sessionStorage.removeItem(STORE_KEY);
+          state.storedAt = 0;
+          scheduleExpiry();
+          return;
+        }
+        const now = Date.now();
+        if (!state.storedAt) state.storedAt = now;
+        if (now - state.storedAt > STORE_TTL_MS) {
+          sessionStorage.removeItem(STORE_KEY); // the allowed time is up: the chat stays on screen but is no longer kept
           return;
         }
         sessionStorage.setItem(
           STORE_KEY,
           JSON.stringify({
-            v: 1,
-            t: Date.now(),
-            // A message the server had to strip contact details from is saved as a note, never as the visitor typed it.
-            log: state.log.filter((i) => !i.transient && !i.greeting).map((i) => ({ who: i.who, text: i.persist || i.text, urgent: i.urgent === true })),
-            history: state.history.map((m) => ({ role: m.role, content: m.persist || m.content })),
+            v: 2,
+            c: state.storedAt,
+            t: now,
+            // A message that held contact details is saved as a note, never as the visitor typed it.
+            log: kept.map((i) => ({ who: i.who, text: i.who === "user" ? storable(i.persist || i.text) : i.text, urgent: i.urgent === true })),
+            history: state.history
+              .filter((m) => m.role !== "user" || m.confirmed === true)
+              .map((m) => ({ role: m.role, content: m.role === "user" ? storable(m.persist || m.content) : m.content })),
             known: state.known,
             ready: state.ready,
             urgent: state.urgent,
             leadSent: state.leadSent,
           })
         );
+        scheduleExpiry();
       } catch (_) {
         /* private mode or storage full: the chat simply won't survive a page change */
       }
     },
     clear() {
+      state.storedAt = 0;
+      scheduleExpiry();
       try {
         sessionStorage.removeItem(STORE_KEY);
       } catch (_) {
@@ -503,6 +631,7 @@
     state.ready = false;
     state.urgent = false;
     state.leadSent = false;
+    state.storedAt = 0;
     renderAll();
   }
 
@@ -576,16 +705,24 @@
       }
     }
   }
-  function redactLastUser() {
+  // The server has answered the newest visitor message successfully, so from now on it may be kept in storage (never before:
+  // see "this-tab memory"). `serverRemoved` is the server's own report that it had to strip contact details from it. Either that,
+  // or this file's own check finding contact details, means the message is stored as a short note instead of as typed.
+  // Earlier messages that never got an answer (a failed try the visitor did not repeat) stay unconfirmed and are never stored.
+  function confirmLastUser(serverRemoved) {
+    const mark = (item, textOf) => {
+      item.confirmed = true;
+      if (serverRemoved || hasContactDetails(textOf(item))) item.persist = REMOVED_NOTE;
+    };
     for (let i = state.log.length - 1; i >= 0; i--) {
       if (state.log[i].who === "user") {
-        state.log[i].persist = REMOVED_NOTE;
+        mark(state.log[i], (item) => item.text);
         break;
       }
     }
     for (let i = state.history.length - 1; i >= 0; i--) {
       if (state.history[i].role === "user") {
-        state.history[i].persist = REMOVED_NOTE;
+        mark(state.history[i], (item) => item.content);
         break;
       }
     }
@@ -623,7 +760,7 @@
   function failNotice(error) {
     const kind = error && error.name === "AbortError" ? "timeout" : navigator.onLine === false ? "offline" : "network";
     const text = {
-      offline: "You're offline, so I can't reach the assistant. Your message is saved here: tap Try again when you're back online. You can still call us on " + phoneNote() + ".",
+      offline: "You're offline, so I can't reach the assistant. Your message is still here: tap Try again when you're back online. You can still call us on " + phoneNote() + ".",
       timeout: "The assistant took too long to answer. Please try again, or call us on " + phoneNote() + ".",
       network: "I couldn't reach the assistant. Please check your connection and try again, or call us on " + phoneNote() + ".",
     }[kind];
@@ -638,7 +775,7 @@
     state.ready = data.ready === true;
     if (urgent) state.urgent = true;
     state.history.push({ role: "assistant", content: reply });
-    if (data.piiRemoved === true) redactLastUser();
+    confirmLastUser(data.piiRemoved === true);
     const node = addMessage({ who: "bot", text: reply, urgent });
     if (data.piiRemoved === true) {
       addMessage({
@@ -1249,7 +1386,10 @@
       state.ready = saved.ready;
       state.urgent = saved.urgent;
       state.leadSent = saved.leadSent;
+      state.storedAt = saved.storedAt;
       renderAll();
+      if (saved.rewrite) store.write(); // saved by an older version of this file: rewrite it without anything it shouldn't hold
+      scheduleExpiry();
     } else {
       startFresh();
     }

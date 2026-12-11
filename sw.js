@@ -1,5 +1,5 @@
 /* N.D. Flow Plumbing Co. — service worker */
-const VERSION = "ndflow-v21";
+const VERSION = "ndflow-v22";
 const PRECACHE = `${VERSION}-precache`;
 const RUNTIME = `${VERSION}-runtime`;
 const OFFLINE_URL = "/offline.html";
@@ -96,6 +96,7 @@ self.addEventListener("fetch", (event) => {
         } catch {
           return (
             (await caches.match(req)) ||
+            (await caches.match(req, { ignoreSearch: true })) || // the same page opened with a different tail (?source=pwa, ?utm_...)
             (await caches.match("/index.html")) ||
             (await caches.match(OFFLINE_URL)) ||
             new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } })
@@ -118,7 +119,8 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         } catch {
-          return (await caches.match(req)) || Response.error();
+          // Pages ask for "styles.css?v=18", the install saved "/styles.css": offline, the same file with another version tag is still the right file.
+          return (await caches.match(req)) || (await caches.match(req, { ignoreSearch: true })) || Response.error();
         }
       })(),
     );

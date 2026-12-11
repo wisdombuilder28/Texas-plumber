@@ -29,7 +29,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Inter:wght@400;500;600&display=swap" />
-<link rel="stylesheet" href="styles.css?v=18" />
+<link rel="stylesheet" href="styles.css?v=19" />
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"Plumber","name":"N.D. Flow Plumbing Co.","telephone":"+234-901-683-6967","priceRange":"$$","address":{"@type":"PostalAddress","addressCountry":"NG"},"areaServed":["Nigeria","Worldwide"],"openingHours":"Mo-Su 00:00-23:59","sameAs":["https://instagram.com/n.d.flow_plumbing_co","https://tiktok.com/@n.d.flow_plumbing_co"]}
 </script>
@@ -142,8 +142,8 @@
               </label>
             </div>
             <div class="field">
-              <label for="cf-email"><span class="lbl">Email<span class="req-star">*</span></span>
-                <input id="cf-email" type="email" name="email" maxlength="254" autocomplete="email" required />
+              <label for="cf-email"><span class="lbl">Email<span class="opt-note">(optional)</span></span>
+                <input id="cf-email" type="email" name="email" maxlength="254" autocomplete="email" />
               </label>
             </div>
             <div class="field">
@@ -185,6 +185,13 @@
               <span>Email</span>
             </label>
           </fieldset>
+          <div class="consent-row" id="cf-consent-row">
+            <label class="consent-opt" for="cf-consent">
+              <input id="cf-consent" type="checkbox" name="consent" aria-required="true" aria-describedby="cf-privacy" />
+              <span>I agree that N.D. Flow Plumbing Co. may use the details I'm sending to reply to this request.<span class="req-star">*</span></span>
+            </label>
+            <p id="cf-privacy" class="consent-note">Your details go only to the N.D. Flow team, by WhatsApp or email as you choose above. They are never sent to the AI assistant.</p>
+          </div>
           <div class="form-footer">
             <button type="submit" class="btn-accent" id="cf-submit">Send request <i data-lucide="arrow-right" class="icon-sm"></i></button>
             <p>WhatsApp is the fastest. Emergencies: call +234 901 683 6967.</p>
@@ -267,7 +274,7 @@
 <script src="script.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
 <script src="/emailjs-config.js"></script>
-<script src="/contact-live.js?v=13"></script>
+<script src="/contact-live.js?v=14"></script>
 <script src="/motion.js?v=12"></script>
 <script src="/pwa.js"></script>
 <script src="/nav.js?v=18"></script>

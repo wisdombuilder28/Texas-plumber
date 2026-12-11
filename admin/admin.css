@@ -71,7 +71,9 @@ input,textarea{font:inherit;color:inherit;}
 
 .link-btn{
   display:inline-block;color:var(--muted-foreground);font-size:.85rem;font-weight:600;
-  text-decoration:underline;text-underline-offset:2px;margin-top:.75rem;
+  text-decoration:underline;text-underline-offset:2px;
+  /* the same spacing as before (margin + padding = .75rem above), but a tap target that is not just the 20px line of text */
+  margin-top:.4rem;padding:.35rem 0;
 }
 .link-btn:hover{color:var(--brand-black);}
 
@@ -416,3 +418,4 @@ body.has-staging .toast{bottom:calc(9rem + env(safe-area-inset-bottom,0px));}
 .empty-state[hidden]{display:none;}
 .empty-state .icon{width:2rem;height:2rem;opacity:.5;}
 .empty-state .btn-ghost-dark{margin-top:.4rem;}
+.empty-state .btn-ghost-dark[hidden]{display:none;} /* the button's own "display" would otherwise beat the hidden attribute: "Show all photos" showed under "No photos yet" */

@@ -26,7 +26,8 @@
 //     200 { ok: true, counted: false, reason: "recent", viewCount: null, nextEligibleAt: "<time>" }
 //                                                             this visitor already has a view in the last 24 h
 //                                                             (nextEligibleAt = when the next one would count)
-//     400 bad request | 401 not logged in | 404 no such video | 405 | 413 | 501 not set up | 503 busy / Firestore down
+//     400 bad request | 401 not logged in | 404 no such video | 405 | 413 | 429 too many requests from one address
+//     | 501 not set up | 503 busy / Firestore down
 //
 // Vercel environment variables (nothing new):
 //   FIREBASE_SERVICE_ACCOUNT_JSON   already set for analytics and videos. This account must be allowed to WRITE
@@ -35,6 +36,8 @@
 "use strict";
 
 const crypto = require("crypto");
+const { createLimiter, checkAll } = require("./_lib/ratelimit");
+const { clientIp } = require("./_lib/http");
 
 // ---------------------------------------------------------------------------
 // The rules of a view
@@ -259,8 +262,8 @@ function certsUnavailable(message) {
   return error;
 }
 
-async function getSecureTokenCerts(ctx) {
-  if (ctx.cache.certs && ctx.now().getTime() < ctx.cache.certsUntil) return ctx.cache.certs;
+async function getSecureTokenCerts(ctx, force) {
+  if (!force && ctx.cache.certs && ctx.now().getTime() < ctx.cache.certsUntil) return ctx.cache.certs;
   let res;
   try {
     res = await ctx.fetch(SECURE_TOKEN_CERTS);
@@ -276,7 +279,13 @@ async function getSecureTokenCerts(ctx) {
   const cacheControl = (res.headers && res.headers.get && res.headers.get("cache-control")) || "";
   const maxAge = Number((/max-age=(\d+)/.exec(cacheControl) || [])[1] || 3600);
   ctx.cache.certsUntil = ctx.now().getTime() + maxAge * 1000;
+  ctx.cache.certsFetchedAt = ctx.now().getTime();
   return ctx.cache.certs;
+}
+
+// Own properties only: a token naming "__proto__" or "constructor" as its key must not find anything.
+function certFor(certs, kid) {
+  return typeof kid === "string" && certs && Object.prototype.hasOwnProperty.call(certs, kid) ? certs[kid] : null;
 }
 
 function decodeJwt(token) {
@@ -302,8 +311,12 @@ async function verifyFirebaseIdToken(ctx, token, projectId) {
   if (Number(payload.exp || 0) <= now) throw new Error("Token has expired");
   if (Number(payload.iat || 0) > now + 60) throw new Error("Token is not yet valid");
   if (payload.auth_time && Number(payload.auth_time) > now + 60) throw new Error("Token sign-in time is in the future");
-  const certs = await getSecureTokenCerts(ctx);
-  const cert = certs[header.kid];
+  let cert = certFor(await getSecureTokenCerts(ctx), header.kid);
+  if (!cert && ctx.now().getTime() - (ctx.cache.certsFetchedAt || 0) > 60 * 1000) {
+    // Google rotates its signing keys. A login made with a brand-new key must not be refused until the saved copy runs
+    // out, so ask once more (at most once a minute, so a garbage token can't be used to make us fetch over and over).
+    cert = certFor(await getSecureTokenCerts(ctx, true), header.kid);
+  }
   if (!cert) throw new Error("Unknown token signing key");
   const verifier = crypto.createVerify("RSA-SHA256");
   verifier.update(decoded.data);
@@ -497,6 +510,10 @@ async function handle(ctx, req) {
   const method = (req.method || "GET").toUpperCase();
   if (method !== "POST") throw new ApiError(405, "method", "Use POST.");
 
+  // Before anything is read or any Google call is made: one address can only ask so often.
+  const own = checkAll([ctx.limits.perMinute, ctx.limits.perHour], clientIp(req), ctx.now().getTime());
+  if (!own.ok) throw new ApiError(429, "rate_limited", "Too many requests. Please try again in a moment.", { retryAfterSec: own.retryAfterSec });
+
   const body = await readJsonBody(req);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "bad_json", "The request wasn't valid JSON.");
   if (body.action !== "view") throw new ApiError(400, "bad_action", "Unknown action.");
@@ -517,7 +534,13 @@ function makeHandler(deps = {}) {
     fetch: deps.fetch || ((...args) => fetch(...args)),
     now: deps.now || (() => new Date()),
     sleep: deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
-    cache: { google: null, certs: null, certsUntil: 0 }, // kept between calls while the server instance stays warm
+    cache: { google: null, certs: null, certsUntil: 0, certsFetchedAt: 0 }, // kept between calls while the server instance stays warm
+    // A real visitor counts a few views a minute at most. A script that makes up anonymous logins to inflate the numbers (or to
+    // use up the database quota) is slowed down here. Per-instance memory: see api/_lib/ratelimit.js.
+    limits: {
+      perMinute: createLimiter({ windowMs: 60 * 1000, max: 60 }),
+      perHour: createLimiter({ windowMs: 60 * 60 * 1000, max: 600 }),
+    },
   };
 
   return async function handler(req, res) {
@@ -529,7 +552,7 @@ function makeHandler(deps = {}) {
         result = jsonResponse(
           error.status,
           { error: error.message, code: error.code, ...error.extra },
-          error.status === 405 ? { Allow: "POST" } : undefined
+          error.status === 405 ? { Allow: "POST" } : error.status === 429 && error.extra.retryAfterSec ? { "Retry-After": String(error.extra.retryAfterSec) } : undefined
         );
       } else if (error instanceof StoreError) {
         // Details go to the server log only, never to the visitor.

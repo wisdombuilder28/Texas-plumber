@@ -591,6 +591,12 @@ body.nav-open .contact-fab{visibility:hidden;pointer-events:none;} /* no floatin
 .form-status.is-error{background:oklch(0.96 0.03 25);color:oklch(0.55 0.20 25);}
 .hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden;}
 .msg{margin-top:1rem;}
+.opt-note{margin-left:.35rem;font-weight:400;text-transform:none;letter-spacing:0;}
+.consent-row{margin-top:1.25rem;}
+.consent-opt{display:flex;align-items:flex-start;gap:.7rem;cursor:pointer;font-size:calc(.85rem * var(--ts));line-height:1.45;}
+.consent-opt input{accent-color:var(--accent);width:1.1rem;height:1.1rem;margin-top:.12rem;flex:none;}
+.consent-note{margin-top:.45rem;padding-left:1.8rem;font-size:calc(.75rem * var(--ts));line-height:1.45;color:var(--muted-foreground);}
+.consent-row.has-error .consent-opt{color:oklch(0.55 0.20 25);}
 .form-footer{margin-top:1.5rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;}
 .form-footer p{font-size:calc(.75rem * var(--ts));color:var(--muted-foreground);}
 .form-success{display:grid;place-items:center;padding:4rem 0;text-align:center;}
@@ -634,7 +640,7 @@ body.nav-open .contact-fab{visibility:hidden;pointer-events:none;} /* no floatin
 .btn-install-block{width:100%;justify-content:center;margin-top:.5rem;}
 
 .ios-install-tip{
-  position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:80;
+  position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:92; /* above the floating Call/WhatsApp (90) and chat (89) buttons, which sit exactly where its close button is; below the chat window (95) and the photo/video viewer (300) */
   display:flex;align-items:center;gap:.75rem;
   padding:.75rem .9rem;border-radius:.9rem;
   background:oklch(0.19 0.008 80);color:#f5f1e8;
