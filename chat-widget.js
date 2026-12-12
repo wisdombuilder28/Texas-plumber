@@ -523,7 +523,7 @@
     ui.hint = h("p", { class: "ndc-hint", "aria-live": "polite" });
     ui.privacy = h("p", {
       class: "ndc-privacy",
-      text: "Please don't type phone numbers or emails here: use “Send my details”. Answers come from an AI and can be wrong, so for anything urgent, call us.",
+      text: "",
     });
     ui.lead = h("section", { class: "ndc-lead", "aria-label": "Send your details to the team", hidden: true });
 
