@@ -963,3 +963,72 @@ html.js-motion .contact-form{
 .contact-fab-trigger:active{transform:scale(.96);}
 .contact-fab-trigger svg{width:24px;height:24px;}
 .contact-fab-menu{top:auto;bottom:calc(100% + .6rem);left:auto;right:0;}
+
+/* =====================================================================================================================
+   SIDE MARGINS  (added 13 Dec 2026)
+   On phones and tablets the footer and the "Built on real work" band ran right up to the screen edge: their own padding
+   (for example "padding: 3.5rem 0") replaced the page container's side padding. This puts the container's side padding back,
+   but only below 1240px, where the container is still as wide as the screen. Computers look exactly as before.
+   ===================================================================================================================== */
+@media (max-width: 1239.98px) {
+  .reach-inner, .footer-grid, .footer-bottom-inner { padding-inline: 1.25rem; }
+}
+
+/* =====================================================================================================================
+   COMPACT PHONE LOOK  (added 13 Dec 2026)
+   The owner asked for the whole site to feel like the new chat window: small text, slim buttons, tidy spacing, clean and
+   minimal. PHONES ONLY (under 640px wide): tablets and computers are not touched. The text is already drawn at 85% on phones
+   (the --ts number at the top of this file); this block slims the boxes, buttons and gaps around it.
+   To go back to the earlier look, delete everything from this comment to the end of the file (the SIDE MARGINS block above
+   is a separate fix and can stay).
+   ===================================================================================================================== */
+@media (max-width: 639.98px) {
+  /* buttons: slimmer (the header's Call Now, the Install button and the phone menu keep their own sizes, set further up) */
+  main .btn-accent, main .btn-ghost-light { padding: .68rem 1.15rem; border-radius: .55rem; gap: .4rem; font-size: calc(.9rem * var(--ts)); }
+  main .emergency-right .btn-accent { font-size: calc(.95rem * var(--ts)); }
+  .mobile-nav .btn-accent { padding: .72rem 1rem; border-radius: .7rem; font-size: calc(1rem * var(--ts)); }
+
+  /* the menu that drops from the header: slimmer rows (still 44px tall, the smallest comfortable thumb target) */
+  .mobile-nav { padding: .4rem; border-radius: 1rem; }
+  .mobile-nav nav > a:not(.btn-accent) { min-height: 2.75rem; padding: 0 .85rem; border-radius: .7rem; font-size: calc(1.05rem * var(--ts)); }
+  .mobile-nav nav > a[aria-current="page"]::before { top: .7rem; bottom: .7rem; }
+  .mnav-dd { border-radius: .7rem; }
+  .mnav-dd-btn { min-height: 2.75rem; padding: 0 .85rem; border-radius: .7rem; font-size: calc(1.05rem * var(--ts)); }
+  .mnav-dd.is-current .mnav-dd-btn::before { top: .7rem; bottom: .7rem; }
+  .mnav-dd-link { min-height: 2.6rem; margin: 0 .35rem 0 .85rem; font-size: calc(1rem * var(--ts)); }
+  .mnav-ico { width: 1.8rem; height: 1.8rem; }
+
+  /* space between and inside the blocks of a page */
+  .section-pad { padding-block: 3rem; }
+  .reach-inner { padding-block: 2.25rem; }
+  .trust-grid { padding-block: 1.5rem; gap: 1.1rem; }
+  .hero-inner { gap: 2rem; }
+  .hero-ctas { margin-top: 1.5rem; gap: .6rem; }
+  .hero-stats { margin-top: 2rem; row-gap: 1rem; }
+  .section-header .intro { margin-top: .75rem; }
+  .services-grid { margin-top: 2rem; gap: 1rem; }
+  .service-card, .review { padding: 1.15rem; }
+  .service-card .s-icon { width: 2.4rem; height: 2.4rem; }
+  .service-card h3 { margin-top: 1rem; }
+  .service-card .req { margin-top: 1rem; }
+  .why-item { padding: 1rem; }
+  .areas-list li { padding: .6rem .85rem; }
+  .emergency-inner { gap: 1.5rem; }
+
+  /* the contact page's form */
+  .contact-grid { gap: 2.25rem; }
+  .contact-form { padding: 1.15rem; border-radius: .9rem; }
+  .field-grid { gap: .8rem; }
+  .field input, .field select, .msg textarea { margin-top: .35rem; padding: .68rem .8rem; }
+  .msg { margin-top: .8rem; }
+  .contact-method { margin-top: 1rem; gap: .45rem; }
+  .method-opt { padding: .6rem .85rem; gap: .6rem; border-radius: .6rem; font-size: calc(.9rem * var(--ts)); }
+  .consent-row { margin-top: 1rem; }
+  .form-footer { margin-top: 1.2rem; gap: .75rem; }
+
+  /* the footer */
+  .footer-grid { padding-block: 2.5rem; gap: 2rem; }
+  .footer-social { margin-top: 1.1rem; }
+  .site-footer ul { margin-top: .75rem; gap: .4rem; }
+  .footer-bottom-inner { padding-block: 1.1rem; }
+}
