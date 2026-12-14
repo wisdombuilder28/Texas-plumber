@@ -87,9 +87,11 @@ function makeFakeCloud(options = {}) {
   }
 
   function commit(writes) {
+    // The document a write is about. A "transform" write (used for "add 1 to a counter") has no `update` part: it names its document.
+    const targetOf = (w) => pathOf(w.update ? w.update.name : w.delete ? w.delete : w.transform ? w.transform.document : "");
     // all-or-nothing: check every precondition first
     for (const w of writes) {
-      const path = pathOf(w.update ? w.update.name : w.delete);
+      const path = targetOf(w);
       const existing = state.docs.get(path);
       const pre = w.currentDocument;
       if (pre && pre.exists === false && existing) return googleError(409, "ALREADY_EXISTS", `Document already exists: ${path}`);
@@ -99,8 +101,10 @@ function makeFakeCloud(options = {}) {
           : googleError(404, "NOT_FOUND", `No document to update: ${path}`);
       }
     }
+    const writeResults = [];
     for (const w of writes) {
       const now = stamp();
+      let result = {};
       if (w.update) {
         const path = pathOf(w.update.name);
         const existing = state.docs.get(path);
@@ -120,9 +124,25 @@ function makeFakeCloud(options = {}) {
         state.docs.set(path, { fields, createTime: existing ? existing.createTime : now, updateTime: now });
       } else if (w.delete) {
         state.docs.delete(pathOf(w.delete));
+      } else if (w.transform) {
+        // Firestore applies an increment itself and reports the new value of each transformed field.
+        const path = pathOf(w.transform.document);
+        const existing = state.docs.get(path);
+        const fields = { ...(existing ? existing.fields : {}) };
+        const transformResults = [];
+        for (const t of w.transform.fieldTransforms || []) {
+          if (t.increment) {
+            const current = fields[t.fieldPath] && fields[t.fieldPath].integerValue != null ? Number(fields[t.fieldPath].integerValue) : 0;
+            fields[t.fieldPath] = { integerValue: String(current + Number(t.increment.integerValue)) };
+            transformResults.push(fields[t.fieldPath]);
+          }
+        }
+        state.docs.set(path, { fields, createTime: existing ? existing.createTime : now, updateTime: now });
+        result = { transformResults };
       }
+      writeResults.push(result);
     }
-    return jsonRes(200, { writeResults: writes.map(() => ({})), commitTime: stamp() });
+    return jsonRes(200, { writeResults, commitTime: stamp() });
   }
 
   function runQuery(query) {

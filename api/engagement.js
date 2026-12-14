@@ -4,11 +4,12 @@
 // only), same style as api/videos.js and api/analytics.js.
 //
 // Why this is a server route and not a plain Firestore write from the visitor's browser:
-//   * A view counts once per visitor, per video, per 24 hours, and the video's total has to go up in the same
-//     breath. Security rules can't do both safely on the free Firebase plan, and a counter that browsers may
-//     write is a counter anyone can inflate from the console with the public Firebase key.
-//   * Here the server checks the visitor's Firebase login (the silent anonymous one is fine), decides with its
-//     OWN clock, and saves the visitor's record and the video's total in ONE atomic write. firestore.rules lets
+//   * A view counts ONCE per visitor per video, for good (watching the same video again tomorrow, next week or next
+//     year adds nothing), and the video's total has to go up in the same breath. Security rules can't do both safely
+//     on the free Firebase plan, and a counter that browsers may write is a counter anyone can inflate from the
+//     console with the public Firebase key.
+//   * Here the server checks the visitor's Firebase login (the silent anonymous one is fine), decides from the
+//     visitor's own record, and saves that record and the video's total in ONE atomic write. firestore.rules lets
 //     nobody in a browser (the admin included) write `viewCount` or anything under `views`.
 //
 // Likes are NOT handled here. They work exactly like the image likes: the browser writes one small document per
@@ -16,16 +17,17 @@
 //
 // What this file reads and writes in Firestore:
 //   videos/{videoId}                 viewCount   (whole number; only this file changes it; missing means 0)
-//   videos/{videoId}/views/{uid}     count (views counted for this visitor), firstViewedAt, lastViewedAt
+//   videos/{videoId}/views/{uid}     the proof that this visitor was counted for this video: count (1; records made
+//                                    while the old "once per 24 hours" rule was in force may hold more),
+//                                    firstViewedAt, lastViewedAt. This file only ever CREATES it, never changes it.
 //
 // The one request it answers:
 //   POST /api/engagement      header  Authorization: Bearer <the visitor's Firebase ID token>
 //                             body    { "action": "view", "videoId": "<id of the video>" }
-//     200 { ok: true, counted: true,  viewCount: 187, nextEligibleAt: "<time>" }
-//                                                             counted; viewCount is the new total (or null)
-//     200 { ok: true, counted: false, reason: "recent", viewCount: null, nextEligibleAt: "<time>" }
-//                                                             this visitor already has a view in the last 24 h
-//                                                             (nextEligibleAt = when the next one would count)
+//     200 { ok: true, counted: true,  viewCount: 187 }        counted; viewCount is the new total (or null)
+//     200 { ok: true, counted: false, reason: "already_counted", viewCount: null }
+//                                                             this visitor was counted for this video before (a minute
+//                                                             or a year ago): nothing is added, ever
 //     400 bad request | 401 not logged in | 404 no such video | 405 | 413 | 429 too many requests from one address
 //     | 501 not set up | 503 busy / Firestore down
 //
@@ -40,9 +42,8 @@ const { createLimiter, checkAll } = require("./_lib/ratelimit");
 const { clientIp } = require("./_lib/http");
 
 // ---------------------------------------------------------------------------
-// The rules of a view
+// The rules of a view (the main one: a visitor is counted once per video, with no time limit; see countView)
 // ---------------------------------------------------------------------------
-const VIEW_WINDOW_MS = 24 * 60 * 60 * 1000; // one counted view per visitor per video in this time
 const MAX_ATTEMPTS = 4; //                      tries when two requests collide (the same visitor, or a busy moment)
 const MAX_BODY_BYTES = 2048; //                 the real request is about 80 bytes
 
@@ -401,11 +402,6 @@ async function firestoreCommit(ctx, serviceAccount, accessToken, writes) {
   return { ok: false, error: await failureFrom(res) };
 }
 
-function timestampMs(value) {
-  const ms = value && typeof value.timestampValue === "string" ? Date.parse(value.timestampValue) : NaN;
-  return Number.isFinite(ms) ? ms : null;
-}
-
 function wholeNumber(value) {
   const n = value && value.integerValue != null ? Number.parseInt(value.integerValue, 10) : NaN;
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
@@ -414,44 +410,40 @@ function wholeNumber(value) {
 // ---------------------------------------------------------------------------
 // Counting a view
 // ---------------------------------------------------------------------------
-// The whole decision happens against ONE read of the visitor's record, and the writes only go through if that
-// record is still exactly as it was read (a "precondition"). So two requests racing each other (a double tap, two
-// tabs, a retry after a dropped connection) can never both count: the loser fails the precondition, reads again,
-// sees the first one's record, and answers "recent". The video's total goes up in the SAME commit as the visitor's
-// record, so the total and the records can't drift apart either, and it uses Firestore's own increment, so
-// different visitors counting at the same moment never overwrite each other.
+// A visitor is counted ONCE per video, for good. The proof is one small record per visitor and video whose document id
+// is the visitor's own id (videos/{videoId}/views/{uid}). Whoever has that record has been counted, however long ago:
+// nothing expires, so a visitor who comes back tomorrow, next week or next year is told "already_counted" and the
+// total does not move. (Records written while the old "once per 24 hours" rule was in force count as well: that
+// visitor is simply never counted again.)
+//
+// The decision is made against ONE read of that record, and the write that creates it carries the condition "this
+// record must not exist yet". So two requests racing each other (a double tap, two tabs, a retry after a dropped
+// connection) can never both count: the loser is refused by Firestore, reads again, sees the first one's record and
+// answers "already_counted". The video's total goes up in the SAME commit as the visitor's record, so the total and
+// the records can't drift apart, and it uses Firestore's own increment, so different visitors counting at the same
+// moment never overwrite each other.
 async function countView(ctx, serviceAccount, uid, videoId) {
   const accessToken = await getGoogleAccessToken(ctx, serviceAccount);
   const viewPath = `videos/${videoId}/views/${uid}`;
   const videoPath = `videos/${videoId}`;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const now = ctx.now();
     const existing = await firestoreGet(ctx, serviceAccount, accessToken, viewPath);
-    const fields = (existing && existing.fields) || {};
+    if (existing) return { counted: false, reason: "already_counted", viewCount: null };
 
-    // The race protection below hangs on the record's update time. Firestore always sends one; if it ever doesn't,
-    // stop rather than risk counting twice.
-    if (existing && !existing.updateTime) throw new StoreError("other", 200, "", "A visitor record came back without an update time.");
-
-    const last = timestampMs(fields.lastViewedAt);
-    if (existing && last !== null && now.getTime() - last < VIEW_WINDOW_MS) {
-      return { counted: false, reason: "recent", viewCount: null, nextEligibleAt: new Date(last + VIEW_WINDOW_MS).toISOString() };
-    }
-
-    const iso = now.toISOString();
+    const iso = ctx.now().toISOString();
     const writes = [
       {
         update: {
           name: resourceName(serviceAccount, viewPath),
           fields: {
-            count: { integerValue: String((wholeNumber(fields.count) || 0) + 1) },
-            firstViewedAt: timestampMs(fields.firstViewedAt) !== null ? fields.firstViewedAt : { timestampValue: iso },
+            count: { integerValue: "1" },
+            firstViewedAt: { timestampValue: iso },
             lastViewedAt: { timestampValue: iso },
           },
         },
-        // First view: the record must not exist yet. Coming back after 24 h: it must be unchanged since we read it.
-        currentDocument: existing ? { updateTime: existing.updateTime } : { exists: false },
+        // The record must not exist yet. This is what keeps "once" true even when two requests arrive together.
+        currentDocument: { exists: false },
       },
       {
         // "Change nothing except add 1 to viewCount": a pure transform (the `transform` operation of Firestore's v1 write
@@ -469,11 +461,7 @@ async function countView(ctx, serviceAccount, uid, videoId) {
 
     const result = await firestoreCommit(ctx, serviceAccount, accessToken, writes);
     if (result.ok) {
-      return {
-        counted: true,
-        viewCount: await newTotal(ctx, serviceAccount, accessToken, videoPath, result.data),
-        nextEligibleAt: new Date(now.getTime() + VIEW_WINDOW_MS).toISOString(),
-      };
+      return { counted: true, viewCount: await newTotal(ctx, serviceAccount, accessToken, videoPath, result.data) };
     }
 
     // Only "something it depended on changed or isn't there" is worth another go; anything else is a real problem.
@@ -580,7 +568,6 @@ function makeHandler(deps = {}) {
 const handler = makeHandler();
 handler.makeHandler = makeHandler;
 handler._internals = {
-  VIEW_WINDOW_MS,
   MAX_ATTEMPTS,
   ID_RE,
   UID_RE,

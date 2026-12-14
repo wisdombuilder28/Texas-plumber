@@ -113,8 +113,8 @@ service cloud.firestore {
         allow update: if false;
       }
 
-      // Each visitor's "I already watched this" record, which is how a view is counted once per 24 hours. Written
-      // and read only by api/engagement.js (the server, which these rules don't apply to). Closed to every browser.
+      // Each visitor's "I already watched this" record, which is how a view is counted once per visitor per video, for
+      // good. Written and read only by api/engagement.js (the server, which these rules don't apply to). Closed to every browser.
       match /views/{uid} {
         allow read, write: if false;
       }

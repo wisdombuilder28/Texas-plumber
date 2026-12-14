@@ -144,46 +144,49 @@ Same design as the image gallery (see `work-live.js`, and `gallery/{id}/likes` i
 
 ### Views
 
-Counted by the server (`api/engagement.js`), because "once per visitor per 24 hours" can't be left to the browser. **The rules are
-exactly the ones from before:**
+Counted by the server (`api/engagement.js`), because "once per visitor per video, for good" can't be left to the browser. **The rule: a
+visitor counts ONCE per video, ever.** Watching the same video again tomorrow, next week or next year adds nothing. (It used to be "once
+per 24 hours", which made the number climb every day the same person came back.) **The rest of the rules are as before:**
 
 - The browser (`video-engagement-live.js`) adds up only *real, visible playback*: the video is actually playing (not paused,
   buffering, seeking or finished), has its picture, and the tab is visible. Seeks add nothing and each stretch is credited the smaller
   of clock time and video time moved. At **5 seconds** it sends one request with the visitor's login token. Opening a video, a cover
   picture loading, a paused or failed video, or a video in a background tab never counts.
-- The server checks the login token (Google's signature, project, expiry), takes the visitor's UID **from the token only**, and in
-  **one atomic Firestore write** both records "this visitor watched at time T" (`views/{UID}`) and adds 1 to `viewCount`. The write is
-  conditional, so ten requests at once from the same visitor still add exactly one, and thirty different visitors at once add exactly
-  thirty. Within 24 hours of the last counted view the answer is "not counted"; after 24 hours the same visitor counts again. The
-  server's clock decides, never the browser's.
+- The server checks the login token (Google's signature, project, expiry), takes the visitor's UID **from the token only**, and looks
+  for that visitor's record (`views/{UID}`). If the record exists, the answer is "already counted" and **nothing is written**, however
+  long ago the record was made. If it doesn't, **one atomic Firestore write** creates the record ("this visitor watched at time T") and
+  adds 1 to `viewCount`. The write is conditional on the record not existing yet, so ten requests at once from the same visitor still
+  add exactly one, and thirty different visitors at once add exactly thirty. Records made under the old once-per-24-hours rule count
+  too: those visitors are simply never counted again.
 - Visitors' browsers can't change `viewCount` at all (not even the admin's), and can't read or write `views`. The server key lives
   only in Vercel; no secret is in any page.
-- The browser also remembers (in `localStorage`, key `ndf-video-views-v1`) when the next view is due, so a refresh or a replay doesn't
-  even ask. That is only a shortcut; the server enforces the rule.
+- The browser also remembers (in `localStorage`, key `ndf-video-views-v1`) which videos it has already been counted for, and never asks
+  about those again. A note never expires. It belongs to the browser, not to its login, so it also holds when the visitor's anonymous
+  login is replaced (for example after the owner logs out of the admin page, which makes the next public page start a fresh anonymous
+  login). That is only a shortcut; the server enforces the rule. Notes written by the older 24-hour version are read as "already counted".
 
 **What is different now is the order of events, so the slow parts are out of the way before the 5 seconds are up:**
 
 1. *Page opens:* the anonymous sign-in and the visitor's login token are prepared straight away.
-2. *A video opens in the player:* the page sends `{"action":"warm"}` (at most once every 4 minutes, and not if this browser already
-   knows the next view isn't due). It counts nothing and touches no Firebase data. Its only job is to make the server instance start up,
+2. *A video opens in the player:* the page sends `{"action":"warm"}` (at most once every 4 minutes, and not if this browser has already
+   been counted for this video). It counts nothing and touches no Firebase data. Its only job is to make the server instance start up,
    fetch Google's certificates and sign itself in to Google, so that is done before it matters.
 3. *5 seconds of real playing:* the number shows **+1 right away**, faded ("updating"), and the real request goes out. It is one short
    request, because the login token, the server and the connection are already prepared.
 4. *The server's answer arrives:* the faded +1 becomes the server's real total. If the server says **"not counted"** (this visitor
-   already has a view in the last 24 hours) or the request **fails**, the +1 is taken back. An unsuccessful view is never left
+   was already counted for this video) or the request **fails**, the +1 is taken back. An unsuccessful view is never left
    looking like a counted one. Temporary failures are retried quietly (after 15 s, then 45 s); answers that won't change (400, 401,
    404, 405, 413, 501) are not retried. A failed request never touches playback.
-5. *On the server* (`api/engagement.js`): check the login → fetch Google's certificates and make the server's own Google sign-in **at
-   the same time**, and only if the instance doesn't already hold them → for a first-time visitor, **one write that is only allowed
-   if the visitor's record doesn't exist yet** (no read first); for anybody else, read the record, then one atomic write.
-   If two requests collide, it looks again and retries (up to 4 times).
+5. *On the server* (`api/engagement.js`): check the login → read the visitor's record. If it exists, answer "already counted" and stop
+   (nothing is written). If not, **one atomic write that is only allowed if the record still doesn't exist** creates it and adds 1 to the
+   total. If two requests collide, the loser is refused by Firestore, looks again, sees the winner's record and answers "already
+   counted" (up to 4 tries).
 
-About the **"returning" hint:** if this browser has counted this video before, the request carries `"returning": true`, and the server
-reads the visitor's record first instead of trying the write first. It only changes the *order* of the steps. The decision, the
-protections and the answer are identical whether the hint is sent, missing or wrong (only the literal `true` is believed).
+The old **"returning" hint** is gone. It only ever applied to a visitor whose 24 hours had run out, a case that no longer exists: a browser
+that has been counted for a video never asks about it again, and a server that still understands the hint can ignore it.
 
 The existing Google Analytics event `work_video_play` is unchanged. It measures plays for analytics; the public **Views** number is a
-stricter count (5 s, visible, once per visitor per day), so the two numbers will differ.
+stricter count (5 s, visible, once per visitor per video), so the two numbers will differ.
 
 **Cost on the free plan.** A card reads its like count only when it scrolls near the screen: about 2 reads per card. After a like is
 saved there is one more count read (in the background). Each counted view is 2 writes; a first-time visitor's view needs no read first;
@@ -257,7 +260,7 @@ turns it solid.
 | big `network_ms`, small server `total` | The connection between phone and Vercel (signal, distance). Compare Wi-Fi and mobile data. |
 | `cold_is: yes` with big `oauth`/`certs` | The server instance had just started. The `warm` record sent when the video opened should have taken this; the occasional cold `view` happens when Vercel starts another instance. |
 | `read` or `commit` of 100 ms or more | The server is far from the database. See the region check below. |
-| `counted: 0` | Not counted on purpose: this visitor already has a view in the last 24 hours (the faded +1 is then taken back). |
+| `counted: 0` | Not counted on purpose: this visitor was already counted for this video (the faded +1 is then taken back). |
 | `ok: 0` and a `status` | The server answered with an error (see section 7). |
 
 The thresholds are rules of thumb, not measurements of your project. Collect a handful of `view` records (a few videos, Wi-Fi and
@@ -306,6 +309,10 @@ measured the same way.
 for first-time visitors, shown here so it isn't hidden. The new `warm` request costs about 122 ms in the near case (one step) and
 is sent while the visitor is still looking at the first frames.
 
+*These numbers were measured under the earlier "once per 24 hours" rule. Today a visitor who was counted before is answered "already
+counted" whenever they come back and nothing is written, so the "last counted over 24 h ago" row is no longer a case that exists, and
+the "within 24 h" row now applies to any return visit from a browser that has lost its note.*
+
 **Like button** (every Firestore call 150 ms):
 
 | What | Before | After |
@@ -342,7 +349,13 @@ Nothing about this changed in this round.
 
 ## 6. Files
 
-**Changed this round:** `video-engagement-live.js` (likes engine, view timing and the faded +1, timing records), `api/engagement.js`
+**Changed in the "once per video, for good" round:** `api/engagement.js` (the rule: a visitor with a record is answered "already counted",
+never counted again; no time window; the `reason` is `"already_counted"` and there is no `nextEligibleAt`), `video-engagement-live.js`
+(the browser's note never expires and no longer sends the `returning` hint; no re-count for a page left open past 24 hours),
+`firestore.rules` (a comment only: nothing to re-publish), `package.json` (`test:views`) and this file. New tests: `tests/video-views.test.js`,
+`tests/video-views-client.test.js` and `tests/helpers/video-page.js`; `tests/helpers/fake-cloud.js` learned the "add 1" write.
+
+**Changed in the round before:** `video-engagement-live.js` (likes engine, view timing and the faded +1, timing records), `api/engagement.js`
 (faster step order, the `warm` request, the `returning` hint, Server-Timing and one log line per request), `videos-live.js` (the
 player's caption block, Read more, capsule), `work-videos.css` (its styles) and `work-videos.html` (only the stylesheet's cache
 number, now `?v=5`), `package.json` (two new scripts, `bench:server` and `bench:browser`; no dependencies), and this file.
@@ -364,8 +377,9 @@ for the Firebase scripts), `tests/helpers/fake-google.js` (stand-in for Google's
 | The count shows "–" with a dashed outline and never loads | The rules aren't published yet, or the phone is offline. Publish the rules; tap the button to retry. |
 | Tapping ♡ shows "Couldn't save that" and the heart goes back | Rules not published, **Anonymous** sign-in switched off, or no connection (or no answer within 12 seconds). |
 | Views never go up | Open `https://nd-flow-plumbing.vercel.app/api/engagement` in a browser. It should answer `Use POST.` (status 405): then the function is deployed. If it is a 404, redeploy. Then look in Vercel → Logs for `/api/engagement`: **501** = `FIREBASE_SERVICE_ACCOUNT_JSON` is missing, **500 store_denied** = setup step 3 above (the key can't write), **401** = the key belongs to a different Firebase project than the website. |
-| The faded +1 appears and then goes away | The server answered "not counted" (this visitor already has a view in the last 24 hours) or couldn't be reached. With `?timing=1`, `counted: 0` means already counted; `ok: 0` with a `status` is an error from the list above. |
-| Views go up by 1, then not again | That is the rule: once per visitor per video per 24 hours. Use a private tab (a new visitor) to test again. |
+| The faded +1 appears and then goes away | The server answered "not counted" (this visitor was already counted for this video) or couldn't be reached. With `?timing=1`, `counted: 0` means already counted; `ok: 0` with a `status` is an error from the list above. |
+| Views go up by 1, then not again | That is the rule: once per visitor per video, for good, however many days later the visitor comes back. Use a private tab (a new visitor) to test again. |
+| A video's total is higher than the number of different people who watched it | Totals counted before this rule keep what the old once-per-24-hours rule added (the same person could add one view a day). New views can't add repeats. The number of different visitors for a video is the number of documents under `videos/{id}/views` in the Firebase console. |
 | The Views number seems slow | Use `?timing=1` and read section 4.3 before changing anything. |
 | The admin page shows "– likes" | The like count couldn't be read: check the rules, then tap **Refresh**. |
 
@@ -375,15 +389,26 @@ for the Firebase scripts), `tests/helpers/fake-google.js` (stand-in for Google's
 
 Automated tests are in `tests/`. They run on a developer's computer, never on the website.
 
+- `npm run test:views` runs the tests of the "once per video, for good" rule (they are part of `npm test` too).
+  `tests/video-views.test.js` (16 tests) checks the server: a first watch counts, the same visitor coming back after a minute, a day, a
+  week or two years never counts again, old records, many visitors, many requests at once, failures that must not use up a visitor's one
+  chance, bad logins and bad input. `tests/video-views-client.test.js` (15 tests) runs the **real** `video-engagement-live.js` against the
+  **real** `api/engagement.js` with a fake clock: the same person coming back every day for a month, after the owner logs out of the
+  admin page, with the browser's note lost, with a page left open for two days, failed reports, and an older server answering the old way.
+- **If you also have `tests/engagement.test.js` and `tests/e2e/run.js`** (they were not in the copy this change was made on): the tests
+  in them that describe the 24-hour boundary ("after 24 hours the same visitor counts again") and the `returning` hint describe the OLD
+  rule and have to be changed to the new one: a visitor who was counted is answered "already counted" whenever they come back, the
+  `reason` is `"already_counted"`, and there is no `nextEligibleAt`.
+
 - `npm test` runs `tests/engagement.test.js`: **74 tests** of the Views endpoint against a faithful stand-in for Google (real signature
-  checks; atomic conditional writes), covering counting, the 24-hour boundary, many visitors and many simultaneous requests, lost
+  checks; atomic conditional writes), covering counting, the 24-hour boundary (the rule changed: see the note above), many visitors and many simultaneous requests, lost
   responses, forged and expired logins, bad input, Google/Firestore failures, the step order and the `returning` hint (right, missing
   and wrong), the warm-up request (touches nothing), Server-Timing and the log line, and that no secret or identifier ever appears in a
   response or a log.
 - `npm run test:browser` runs `tests/e2e/run.js`: **62 tests** in real Chromium on the real pages with a real playing video and the real
   endpoint. Likes (instant tap, never locked, double taps, last tap wins, two tabs, failures, giving up after 12 s, a save that lands but
   whose answer never comes, slow connection, a stale count read arriving late), views (5 seconds, pausing, seeking, hidden tab, refresh and
-  replay, 24 hours, several visitors, two reports at once, failed video, failing server, the faded +1 and taking it back, the warm-up,
+  replay, a return visit a day later (the rule changed: see the note above), several visitors, two reports at once, failed video, failing server, the faded +1 and taking it back, the warm-up,
   the hint), the timing records, the admin stats, and the full-screen player at phone widths 320, 360, 390 and 430 px, sideways phones, a
   notch, bright and dark frames, Read more, the capsule, the seek bar, swipe, desktop, and that the image likes and the page without the
   new script still work. It needs Playwright with Chromium and ffmpeg (it says so if they are missing). It takes several minutes,
@@ -401,11 +426,11 @@ touch events (not iOS Safari or an Android browser), and they say nothing about 
 
 ## 9. Honest limits
 
-- **Anonymous means resettable.** Clearing the browser's data, or a private tab, makes a new visitor who can like once and add a view
-  once a day. That stops accidental and casual inflation, not a determined person on purpose. If that ever matters, the next step is
+- **Anonymous means resettable.** Clearing the browser's data, a private tab, or another phone or browser makes a new visitor who can
+  like once and add one view per video. That stops accidental and casual inflation, not a determined person on purpose. If that ever matters, the next step is
   Firebase **App Check** (a separate service to set up).
-- **The 5-second rule is checked by the browser.** The server enforces the login and "once per 24 hours", but can't see the video being
-  watched, so someone calling the endpoint directly could skip the watching (still only once per anonymous identity per day).
+- **The 5-second rule is checked by the browser.** The server enforces the login and "once per video", but can't see the video being
+  watched, so someone calling the endpoint directly could skip the watching (still only once per anonymous identity per video).
 - **The faded +1 is a guess until the server answers.** It is taken back if the server says "not counted" or can't be reached.
 - **Totals are read when the page opens**, plus the visitor's own like or view at once, and the count is read again after the visitor's
   own like is saved. Other people's likes and views show on the next visit; a second tab that was already open keeps the number it
@@ -415,7 +440,10 @@ touch events (not iOS Safari or an Android browser), and they say nothing about 
 - **Server timing is per server instance.** The first request after a quiet spell is a cold start (`cold: yes`); Vercel may run more than
   one instance, so the log lines, not a single reading, are the truth.
 - **The simulated before/after numbers are not your site's speed** (section 4.5). Your own `?timing=1` records are.
-- **Your own watching counts.** An admin signed in on the public site is a visitor like any other (once a day per video).
+- **Your own watching counts, once.** An admin signed in on the public site is a visitor like any other (once per video). Logging out of
+  the admin page gives the browser a new anonymous login, but the browser's own note keeps it from counting the same video again.
+- **Totals counted before the "once per video" rule stay as they were.** The old rule let the same person add one view a day, so an older
+  total can be higher than the number of different people. New views can't add repeats.
 - **Deleting a video** from the admin removes the video, but Firestore keeps its small `likes` and `views` entries (they are
   unreachable and tiny). They can be removed in the Firebase console if you like.
 - Like documents are publicly readable and named after anonymous UIDs, exactly like the image likes. No names or personal details are
@@ -423,13 +451,14 @@ touch events (not iOS Safari or an Android browser), and they say nothing about 
 
 ## 10. For whoever maintains this
 
-- Thresholds: `VIEW_SECONDS` in `video-engagement-live.js` (5 s); the 24 hours is `VIEW_WINDOW_MS` in `api/engagement.js` (the server's
-  rule). Change both consistently with this guide. Also in `video-engagement-live.js`: `SAVE_TIMEOUT_MS` (12 s give-up for a like),
+- Thresholds: `VIEW_SECONDS` in `video-engagement-live.js` (5 s); there is no time window any more: "once per visitor per video" is decided in `countView`
+  in `api/engagement.js` (the server's rule), and the browser's note is `alreadyCounted()` / `remember()` in `video-engagement-live.js`.
+  Change them consistently with this guide. Also in `video-engagement-live.js`: `SAVE_TIMEOUT_MS` (12 s give-up for a like),
   `VIEW_RETRY_MS` (15 s, 45 s), `WARM_EVERY_MS` (4 min), `TIMING_KEEP` (40 records).
 - The player's text: `CAPTION_PREVIEW`, `CAPTION_LINES` and `CAPTION_LINES_SHORT` in `videos-live.js`; sizes in the overlay block of
   `work-videos.css`. After changing the CSS, raise the `?v=` number in `work-videos.html`.
 - Keep `firestore.rules` (the `videos` block) in sync with `video-engagement-live.js` (a like is exactly `{likedAt: request.time}`).
-- The server never trusts the `returning` hint for anything but the order of its steps. Keep it that way.
+- The server decides from whether the visitor's record exists, never from anything the browser says. The browser's note is only a shortcut.
 - Never add a login token, key, visitor id or video id to a timing record or a log line (`clean()` in `video-engagement-live.js` and
   `logTiming()` in `api/engagement.js` are written to make that hard; the tests check it).
 - The admin page never writes `viewCount` (it edits titles/captions with `updateDoc`); the rules refuse it anyway. If a future change

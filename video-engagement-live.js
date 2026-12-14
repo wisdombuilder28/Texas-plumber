@@ -25,17 +25,20 @@
 //   * If the save fails (offline, refused, no answer within SAVE_TIMEOUT_MS) the heart and the number go back to
 //     what the database holds, and a short message says so. Nothing can leave the button stuck.
 //
-// VIEWS are counted by the server (api/engagement.js), because a view is "once per visitor per video per 24 hours"
-// and that can't be left to the browser. This file decides WHEN to ask: only after the visitor has really watched
-// the video for 5 seconds with the tab visible. Merely opening a video, a thumbnail loading, a paused or buffering
-// video, a video playing in a background tab, or one that failed to play never count. The server then makes the
-// final decision (24 hours, one per visitor), and answers with the new total.
+// VIEWS are counted by the server (api/engagement.js), because a view is "once per visitor per video, for good" (the
+// same person watching the same video again tomorrow, or next month, adds nothing) and that can't be left to the
+// browser. This file decides WHEN to ask: only after the visitor has really watched the video for 5 seconds with the
+// tab visible. Merely opening a video, a thumbnail loading, a paused or buffering video, a video playing in a
+// background tab, or one that failed to play never count. The server then makes the final decision (one per visitor
+// per video, ever), and answers with the new total. Once this browser has been counted for a video, it remembers that
+// (see SEEN_KEY) and doesn't even ask again, whatever the day and whatever login it is using.
 //   * While a video plays, this file already gets the three slow parts ready: the visitor's login token, a request that
 //     wakes the server up (it "warms" a server that has been idle: certificates and its own Google sign-in), and
 //     the connection to the server. So when the 5 seconds are up, the report is one short request.
 //   * The number shows +1 the moment the 5 seconds are up, with a faint "updating" look, and is then replaced by the
 //     server's answer. If the server says the visitor was already counted, or the request fails, the +1 is taken
-//     back. An unsuccessful view is never left looking like a counted one.
+//     back (as it also is for a video this visitor was counted for before). An unsuccessful view is never left
+//     looking like a counted one.
 //
 // TIMING: every step that can make a like or a view feel slow is timed with performance.now() (and the server adds
 // its own Server-Timing). The records hold numbers and a few fixed words only, never a visitor id, a token or a key.
@@ -61,9 +64,8 @@ const VIEW_SECONDS = 5; //                      real, visible playback that make
 const VIEW_ENDPOINT = "/api/engagement";
 const VIEW_RETRY_MS = [15000, 45000]; //        after a failed report: try again twice, quietly
 const WARM_EVERY_MS = 4 * 60 * 1000; //         the server is woken at most this often (an idle server instance sleeps after a few minutes)
-const SEEN_KEY = "ndf-video-views-v1"; //       this browser's note of "already counted, not due again until ..."
-const SEEN_LIMIT = 300;
-const SEEN_KEEP_MS = 60 * 24 * 60 * 60 * 1000; // a note whose 24 hours are over is kept this much longer, only to tell the server "returning"
+const SEEN_KEY = "ndf-video-views-v1"; //       this browser's note of the videos it has already been counted for (video id -> when)
+const SEEN_LIMIT = 300; //                      the oldest notes go first; a lost note costs one question to the server, nothing more
 const LIKES_FRESH_MS = 60 * 1000; //            how long a like count read from the database is reused before asking again
 const SAVE_TIMEOUT_MS = 12000; //               a like that hasn't been saved by then is given up on (the heart goes back)
 const NOTE_MS = 5000; //                        how long a "couldn't save" message stays
@@ -631,41 +633,37 @@ export function loadStats(id) {
 // ---------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------
-// This browser's own note of when each video is next due to count, so a refresh or a second look never even asks the
-// server. It is only a shortcut: the server decides.
+// This browser's own note of the videos it has ALREADY BEEN COUNTED for, so a refresh, a second look, or a visit next
+// month never even asks the server. A note never expires: a counted video stays counted. It is also what keeps the
+// count right when the visitor's anonymous login changes (say, after logging out of the admin page, which starts a
+// fresh anonymous login), because the note belongs to the browser and not to the login. It is only a shortcut: the
+// server decides, and holds the real record.
+//
+// The note is {videoId: time}. Notes written by the older "once per 24 hours" version hold a "next due" time instead; they
+// were only ever written after the server had counted (or already counted) that visitor, so they mean the same thing.
 function readSeen() {
   try {
     const parsed = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch (e) {
     return {};
   }
 }
 
-// When this browser's note says the next view is due (a time in ms), or 0 if it isn't holding one back.
-function snoozedUntil(id) {
-  const until = Number(readSeen()[id]);
-  return Number.isFinite(until) && until > Date.now() ? until : 0;
+// Has this browser already been counted for this video?
+function alreadyCounted(id) {
+  const at = Number(readSeen()[id]);
+  return Number.isFinite(at) && at > 0;
 }
 
-// Has this browser counted this video before (even if that was more than 24 hours ago)? Sent to the server as a hint
-// that saves it a step; see "returning" in api/engagement.js. It never changes what is counted.
-function countedBefore(id) {
-  const until = Number(readSeen()[id]);
-  return Number.isFinite(until) && until > 0;
-}
-
-function remember(id, untilIso) {
-  const until = Date.parse(untilIso);
-  if (!Number.isFinite(until)) return;
+function remember(id) {
   const seen = readSeen();
-  const now = Date.now();
-  Object.keys(seen).forEach((key) => {
-    if (!(Number(seen[key]) > now - SEEN_KEEP_MS)) delete seen[key];
-  });
-  seen[id] = until;
+  seen[id] = Date.now();
   const keys = Object.keys(seen);
-  if (keys.length > SEEN_LIMIT) keys.sort((a, b) => seen[a] - seen[b]).slice(0, keys.length - SEEN_LIMIT).forEach((key) => delete seen[key]);
+  if (keys.length > SEEN_LIMIT) {
+    const when = (key) => Number(seen[key]) || 0;
+    keys.sort((a, b) => when(a) - when(b)).slice(0, keys.length - SEEN_LIMIT).forEach((key) => delete seen[key]);
+  }
   try {
     localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
   } catch (e) {
@@ -735,14 +733,13 @@ function warmServer() {
 
 // One entry per video, for as long as the page stays open:
 //   seconds  of real, visible playback so far (counts up across plays of the same video)
-//   state    idle (collecting seconds) | sending (a report is in flight) | done (reported, or not due)
-//   dueAt    when "done" ends because the 24 hours are up (ms; 0: never on this page), so a page left open for a day
-//            counts the next watch too
+//   state    idle (collecting seconds) | sending (a report is in flight) | done (reported, or already counted before:
+//            nothing more to do for this video on this page)
 //   startup  how long the video took to start playing for real (ms), for the timing record
 const meters = new Map();
 function meterOf(id) {
   let m = meters.get(id);
-  if (!m) meters.set(id, (m = { seconds: 0, state: "idle", dueAt: 0, startup: 0 }));
+  if (!m) meters.set(id, (m = { seconds: 0, state: "idle", startup: 0 }));
   return m;
 }
 
@@ -757,22 +754,18 @@ async function reportView(id) {
   const meter = meterOf(id);
   if (meter.state !== "idle") return;
   meter.state = "sending";
-  const holdUntil = snoozedUntil(id);
-  if (holdUntil) {
-    meter.state = "done"; // this browser already knows the next view isn't due yet
-    meter.dueAt = holdUntil;
+  if (alreadyCounted(id)) {
+    meter.state = "done"; // this browser was counted for this video before: nothing to ask, nothing to add
     return;
   }
-  const returning = countedBefore(id); //   (its 24 hours are over, or the note would have held this back)
   const qualifiedAt = performance.now(); // the 5 seconds are up
   setViewPending(id, true); //               show the +1 now (faintly); the server's answer replaces it
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const { answer, timing } = await callServer(returning ? { action: "view", videoId: id, returning: true } : { action: "view", videoId: id }, { kind: "view", keepalive: true });
+      const { answer, timing } = await callServer({ action: "view", videoId: id }, { kind: "view", keepalive: true });
       setViewPending(id, false); // the guess is over: what follows is the server's word
       meter.state = "done";
-      meter.dueAt = Date.parse(answer.nextEligibleAt) || 0;
-      remember(id, answer.nextEligibleAt);
+      remember(id); // counted just now, or counted before (the server only says "not counted" when it holds this visitor's record)
       if (answer.counted) {
         const s = stat(id);
         s.views = Number.isFinite(answer.viewCount) ? answer.viewCount : s.views + 1;
@@ -840,11 +833,6 @@ export function trackPlayback(video, item) {
   }
 
   function begin() {
-    if (meter.state === "done" && meter.dueAt && Date.now() >= meter.dueAt) {
-      meter.state = "idle"; // the 24 hours ran out while this page stayed open: this watch can count again
-      meter.seconds = 0;
-      meter.dueAt = 0;
-    }
     if (startedAt || meter.state !== "idle" || !playingNow()) return;
     if (!playedOnce) {
       playedOnce = true;
@@ -877,9 +865,9 @@ export function trackPlayback(video, item) {
   video.addEventListener("timeupdate", onTime);
   document.addEventListener("visibilitychange", onVisibility);
   // The video exists, so it is probably about to play: get the server awake and the login token ready now, while the
-  // visitor is still looking at the first frames, instead of after the 5 seconds. (Not if this browser already knows
-  // the next view isn't due.)
-  if (meter.state === "idle" && !snoozedUntil(id)) warmServer();
+  // visitor is still looking at the first frames, instead of after the 5 seconds. (Not if this browser has already been
+  // counted for this video: nothing will be reported.)
+  if (meter.state === "idle" && !alreadyCounted(id)) warmServer();
   begin(); // already playing by the time this was attached
 
   return function stopWatching() {

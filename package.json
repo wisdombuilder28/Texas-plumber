@@ -5,6 +5,7 @@
   "scripts": {
     "test": "node --test \"tests/*.test.js\"",
     "test:ai": "node --test tests/ai-safety.test.js tests/ai-endpoints.test.js tests/ai-static.test.js",
+    "test:views": "node --test tests/video-views.test.js tests/video-views-client.test.js",
     "test:api": "node --test tests/api-hardening.test.js",
     "test:browser": "node tests/e2e/run.js",
     "test:all": "npm test && npm run test:browser"
